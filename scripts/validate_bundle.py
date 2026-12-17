@@ -6,7 +6,7 @@ from pathlib import Path
 import onnx
 from onnx import TensorProto, helper
 
-from vits_condition import CONDITION, DYNAMIC, PREFIX
+from vits_condition import CONDITION, PREFIX, dynamic_inputs
 from vits_dynamic import validate_split_reference, validate_vits_interface, validate_vits_masks
 
 
@@ -112,14 +112,14 @@ def validate_condition(reference, condition, decoder):
     if len(names) != 20 or not all(name.startswith(PREFIX) for name in names):
         raise ValueError("expected 20 VITS conditioning outputs")
     source = interface(condition, {"text_seq", "ge"}, names)
-    target = interface(decoder, {*DYNAMIC, *names}, {"audio"})
+    target = interface(decoder, {*dynamic_inputs(decoder.graph), *names}, {"audio"})
     if source["ge"] != reference.graph.output[0].type:
         raise ValueError("VITS reference and conditioning graphs disagree on ge")
     for name in names:
         if source[name] != target[name] or source[name].tensor_type.elem_type != TensorProto.FLOAT:
             raise ValueError(f"VITS conditioning mismatch for {name}")
     for key, shape in (("stream_start_frame", [1]), ("stream_trim_frames", [2])):
-        if target[key] != helper.make_tensor_type_proto(TensorProto.INT64, shape):
+        if key in target and target[key] != helper.make_tensor_type_proto(TensorProto.INT64, shape):
             raise ValueError(f"unexpected VITS input {key}")
 
 

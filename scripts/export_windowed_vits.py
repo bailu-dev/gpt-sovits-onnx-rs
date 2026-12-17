@@ -16,13 +16,16 @@ from validate_bundle import validate_bundle
 class WindowedGenerator(torch.nn.Module):
     def __init__(self, model):
         super().__init__()
+        # v2Pro uses 512 channels here and v2ProPlus uses 768.
+        prefix = "vq_model.dec."
+        channels = next(v.dims[0] for v in model.graph.initializer
+                        if v.name == prefix + "conv_pre.weight")
         self.dec = Generator(192, "1", [3, 7, 11], [[1, 3, 5]] * 3,
-                             [10, 8, 2, 2, 2], 512, [16, 16, 8, 2, 2], 1024)
+                             [10, 8, 2, 2, 2], channels, [16, 16, 8, 2, 2], 1024)
         self.dec.remove_weight_norm()
         self.dec.pack_upsamples_for_export()
         # The deployed model is the source of truth, including weight-norm
         # removal and the packed phase ordering of all five upsamplers.
-        prefix = "vq_model.dec."
         state = {v.name[len(prefix):]: torch.from_numpy(numpy_helper.to_array(v).copy())
                  for v in model.graph.initializer if v.name.startswith(prefix)}
         self.dec.load_state_dict(state, strict=True)

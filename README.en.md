@@ -4,9 +4,9 @@
 
 GPT-SoVITS ONNX RS is an optimized inference library for
 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS). It provides ONNX export tools
-and a Rust runtime built on ONNX Runtime for x86-64 and arm64 CPUs. In v2Pro
-benchmarks, the library streamed speech within each sentence at about **3.7× real time**
-on a Galaxy S25 Ultra and **9.3× real time** on a Mac M4 Pro.
+and a Rust runtime built on ONNX Runtime for x86-64 and arm64 CPUs.
+In CPU tests, the v2Pro **Mobile** preset streamed Mandarin speech at **3.8× real time**
+on a Galaxy S25 Ultra and **12.0× real time** on a Mac M4 Pro.
 
 Given a reference WAV, its exact transcript, and text to read, the library
 generates 32 kHz mono audio in the reference voice. Rust apps can receive PCM
@@ -36,10 +36,10 @@ Use the recording and transcript together to try the quick start below.
   profile can use INT4 weights for the per-token projections.
   [Export and quantization settings (Chinese)](scripts/README.md#android-cpu-低延迟导出)
 - **Incremental CPU streaming.** The [incremental export](scripts/README.md#增量流式推理)
-  simplifies GPT prefill, shares FP32 weights between the two decoders, and
-  prepares text and speaker features once per sentence alongside GPT decoding.
+  simplifies GPT prefill and shares FP32 weights between the two decoders in Quality.
+  Both presets prepare text and speaker features once per sentence alongside GPT decoding.
   The Rust loader detects the new VITS inputs automatically.
-  [M4 Pro results and verification](doc/t2s_cpu.md#integrated-streaming-results)
+  [M4 Pro results and verification](doc/t2s_cpu.md#current-presets-on-mac-m4-pro-and-galaxy-s25-ultra)
 - **Reusable reference features.** A separate VITS graph extracts reference
   conditioning. Utterances in the same voice can share the conditioning
   vector and semantic prompt. Hosts can save and restore these features across
@@ -52,26 +52,42 @@ Use the recording and transcript together to try the quick start below.
 
 ## CPU benchmarks
 
-Both devices used the v2Pro streaming ONNX models and the same 25 texts. Runs
-were measured after warm-up, with the first block starting at 8 semantic tokens.
+On December 18, 2026, both devices used the same incremental v2Pro bundles and
+Bailu 09 reference. Each preset ran the same 25 Mandarin prompts twice after
+warm-up, starting with 8 semantic tokens. Quality is the default preset.
 
-| Device | Mean time to first PCM | Mean RTF |
-| --- | ---: | ---: |
-| Mac M4 Pro | 175 ms | 0.108 |
-| Galaxy S25 Ultra | 386 ms | 0.271 |
+| Device | Preset | Mean TTFA | P90 TTFA | Aggregate RTF | Speed vs. real time | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Mac M4 Pro | Mobile | 153 ms | 227 ms | 0.083 | 12.0× | 3,081 MiB |
+| Mac M4 Pro | Quality | 195 ms | 283 ms | 0.122 | 8.2× | 3,549 MiB |
+| Galaxy S25 Ultra | Mobile | 371 ms | 465 ms | 0.266 | 3.8× | 2,218 MiB |
+| Galaxy S25 Ultra | Quality | 750 ms | 953 ms | 0.518 | 1.9× | 2,649 MiB |
 
-RTF is synthesis time divided by the duration of the generated audio. Lower is
-faster. Simulated playback ran without underruns on either device. In a separate
-multi-sentence test, the S25 Ultra generated 72 seconds of speech at an RTF of
-0.219. Tests with individual sentences over 100 seconds sometimes repeated or
-skipped words, so split long passages into sentences.
-[Benchmark setup, full results, and historical x86-64 data](doc/perf_record.md)
+TTFA measures time from text submission to the first nonempty PCM callback.
+Aggregate RTF divides total synthesis time by total audio duration. Lower is faster.
+The Mac used `--stream --block-tokens 8 --decoder-threads 2`. The phone used a
+shared four-thread ORT pool. Peak RSS is the higher of the two standalone inference
+process peaks and includes reference processing. All 200 requests completed with
+zero simulated playback underruns.
 
-For low latency on an M4 Pro, try `--stream --block-tokens 8 --decoder-threads 2`.
-The last flag sets the pool size for the per-token T2S decoder. Other sessions
-keep their default pools. In a separate [Bailu quality-bundle test](doc/perf_record.md),
-median warm TTFA fell from 295 to 238 ms across 32 paired requests. Short replies
-can take longer to finish because they now use several VITS calls.
+### Galaxy S25 Ultra audio quality
+
+**We recommend [Mobile](scripts/README.md#压缩-mobile-模型包) for real-time conversation on the S25 Ultra.**
+It delivered the first PCM chunk 380 ms earlier on average and used 431 MiB less
+peak memory than Quality. The two presets differed by just two transcription
+edits across 1,822 reference characters.
+
+| Preset | ASR character error rate | Mean speaker cosine similarity | Same prompt on the S25 |
+| --- | ---: | ---: | --- |
+| Mobile | 1.32% (24/1,822) | 0.8495 | [Listen to WAV](doc/audio/s25-mobile.wav) |
+| Quality | 1.21% (22/1,822) | 0.8553 | [Listen to WAV](doc/audio/s25-quality.wav) |
+
+The phone generated 50 clips per preset. On the Mac, we transcribed them with
+Qwen3-ASR and compared each speaker embedding from `sv.onnx` with the Bailu 09
+reference. Recognition errors also affect the character error rate. In both
+samples, “坐一会儿” sounds like “坐一块”.
+
+[Full report](doc/perf_record.md) · [Per-request timings](doc/benchmarks/streaming.csv) · [Transcripts and audio metrics](doc/benchmarks/s25-audio.csv)
 
 ## Supported features
 
@@ -85,26 +101,24 @@ can take longer to finish because they now use several VITS calls.
 
 ## Quick start
 
-The [v2Pro model repository](https://huggingface.co/mikv39/gpt-sovits-onnx-custom)
-has separate `quality/` and `mobile/` bundles for desktop and Android. This
-example uses `quality` to generate a WAV file on macOS. You need stable Rust,
-CMake, Xcode Command Line Tools, and the Hugging Face CLI. The example runs
-the CLI through `uvx`. You can also use an installed `hf` command.
+The default **Quality** preset uses incremental GPT and SoVITS with Mobile INT8
+BERT and G2PW. Download the [ready-to-use bundle](https://huggingface.co/mikv39/gpt-sovits-onnx-custom)
+from the project root. The macOS example uses stable Rust, CMake, Xcode Command Line Tools and `uvx`.
 
 ```bash
 MODEL_ROOT="$PWD/models/gpt-sovits"
 uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
-  --include 'quality/**' --local-dir "$MODEL_ROOT"
-MODEL_DIR="$MODEL_ROOT/quality"
+  --include 'V2Pro-quality/**' --local-dir "$MODEL_ROOT"
+MODEL_DIR="$MODEL_ROOT/V2Pro-quality"
 ```
 
-Use the included Bailu reference to reproduce the English sample. For your
+The demo automatically streams with the default Quality bundle. For your
 own voice, use a mono PCM16 WAV, ideally 3–10 seconds long, and pass its exact
 transcript to `--ref-text`.
 
 ```bash
 cargo run --release --example gpt_sovits_demo -- \
-  --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 \
+  --block-tokens 8 --seed 42 \
   --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
   --text 'After the rain stopped, we walked slowly along the river. The lighthouse cast its light across the quiet water.' \
   --output speech.wav
@@ -112,6 +126,7 @@ cargo run --release --example gpt_sovits_demo -- \
 
 - **Generate a complete utterance** using `vits_non_streaming.onnx` from the same bundle.
   [Whole-utterance setup](https://huggingface.co/mikv39/gpt-sovits-onnx-custom#run)
+- **Use another bundle** with `--model-path /path/to/bundle`. Keep the complete directory, including the shared `.data` files.
 - **Run on Android** with the [demo app or CLI](#build-and-run-on-android).
 - **Export your own weights or quantized models** with the [export guide (Chinese)](scripts/README.md#从权重导出).
 
@@ -201,7 +216,7 @@ which defaults to `auto`. In Rust, use `LangId::Auto` or `LangId::Japanese`.
 ## Build and run on Android
 
 The [Android TTS Demo](https://github.com/bailu-dev/gpt-sovits-android-tts/blob/main/README.en.md) is a
-Kotlin and Compose Material 3 app for the v2Pro `mobile/` bundle. Enter text,
+Kotlin and Compose Material 3 app for the v2Pro Mobile bundle. Enter text,
 switch reference voices, compare streaming and whole-utterance inference times,
 or set it as the Android system TTS engine. Its README covers building the APK
 and installing the models.
@@ -210,15 +225,16 @@ and installing the models.
 
 You need stable Rust, CMake, native build tools, the Android NDK, `curl`, `unzip`,
 and `adb`. The build host can be macOS or x86-64 Linux. The target is
-`arm64-v8a` with API level 28. The commands download the `mobile/` bundle for
-Android CPUs. To build a streaming bundle from your own weights, see the
+`arm64-v8a` with API level 28. Use `uvx` to download the ready-to-use `V2Pro-mobile/`
+bundle. It reuses sentence features through `vits_condition.onnx` and shares
+weights through `vits_shared.data`. For custom weights, see the
 [export guide (Chinese)](scripts/README.md#从权重导出).
 
 ```bash
 MODEL_ROOT="$PWD/models/gpt-sovits"
 uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
-  --include 'mobile/**' --local-dir "$MODEL_ROOT"
-MODEL_DIR="$MODEL_ROOT/mobile"
+  --include 'V2Pro-mobile/**' --local-dir "$MODEL_ROOT"
+MODEL_DIR="$MODEL_ROOT/V2Pro-mobile"
 
 rustup target add aarch64-linux-android
 export ANDROID_NDK_ROOT=/path/to/android-ndk

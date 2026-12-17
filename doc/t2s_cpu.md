@@ -1,7 +1,44 @@
 # GPT-SoVITS CPU experiments · 18 December 2026
 
-**Use the incremental FP32 bundle for streaming with the updated Rust runtime.**
-The [export command](../scripts/README.md#增量流式推理) combines compact T2S with sentence-level SoVITS conditioning. The standalone compact bundle retains the previous VITS interface.
+The default [Quality preset](../scripts/README.md#压缩-quality-模型包) is the Mobile text column in [the text model comparison](#incremental-quality-text-models). The standalone [incremental export](../scripts/README.md#增量流式推理) combines compact T2S with sentence-level SoVITS conditioning. It keeps the source BERT and G2PW graphs. Use `incremental-fp32` to reproduce the earlier expanded-weight experiments below.
+
+## Current presets on Mac M4 Pro and Galaxy S25 Ultra
+
+The [December 18 CPU benchmark](perf_record.md) uses the same 25 Mandarin prompts on both devices, with two measured passes per preset. The tables below this comparison use smaller workloads to isolate individual model changes.
+
+| Device | Preset | Mean TTFA | P90 TTFA | Aggregate RTF | Speed vs. real time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mac M4 Pro | Mobile | 153 ms | 227 ms | 0.083 | 12.0× |
+| Mac M4 Pro | Quality | 195 ms | 283 ms | 0.122 | 8.2× |
+| Galaxy S25 Ultra | Mobile | 371 ms | 465 ms | 0.266 | 3.8× |
+| Galaxy S25 Ultra | Quality | 750 ms | 953 ms | 0.518 | 1.9× |
+
+Aggregate RTF divides total synthesis time by total audio duration. The November Mac result of 0.108 averaged per-request RTFs for an earlier quantized bundle. With the same prompt list, the current Mobile preset averages 0.0865 per request. The reference voice and runtime settings also changed. [Prompt list](benchmarks/mandarin.tsv) · [Raw measurements](benchmarks/streaming.csv)
+
+## Incremental Quality text models
+
+All three packed bundles use the same GPT and SoVITS files, Japanese dictionary, shared weights and exact FP16 storage. Only `bert.onnx` and `g2pW.onnx` differ. Quality INT8 retains 132 BERT and 72 G2PW blockwise INT8 projections with FP32 activations. Expanded FP32 stores the same dequantized weights. The [Mobile text preset](../scripts/README.md#在-quality-中使用-mobile-文本模型) imports the corresponding dynamic INT8 graphs and packs both full G2PW descriptor tables as row-wise INT8. Its two files match the packed Mobile bundle byte for byte.
+
+| M4 Pro CPU | Expanded FP32 | Quality INT8 | Mobile text |
+|---|---:|---:|---:|
+| Full bundle, MiB | 2516.35 | 1524.50 | 1322.72 |
+| Peak RSS with reference sessions, MiB | 5081 | 3896 | 3358 |
+| Peak RSS with cached voice, MiB | 3863 | 2747 | 2186 |
+| Median text inference, ms | 25.9 | 91.2 | 18.8 |
+| Median warm TTFA, ms | 148.6 | 205.7 | 139.0 |
+| P90 warm TTFA, ms | 168.6 | 252.5 | 156.5 |
+| Aggregate RTF | 0.1309 | 0.1466 | 0.1285 |
+| Audio generated, s | 125.20 | 125.20 | 123.44 |
+| Exact whole-utterance PCM vs FP32 | 18/18 | 18/18 | 10/18 |
+| Mean speaker embedding cosine vs FP32 | 1.000 | 1.000 | 0.987 |
+
+Release Rust ran four separate processes per bundle, each with one warmup and eight measured requests. Settings were Bailu 09, seed 42, temperature 0.6, two decoder threads and eight initial tokens. The FP32 and Quality INT8 runs were interleaved. Mobile text ran afterward. TTFA ends at the first PCM callback. RTF divides total synthesis time by total audio duration. All runs had zero simulated underruns. The small RTF difference between Mobile text and FP32 includes different speech lengths and adaptive chunk schedules.
+
+RSS is the median of macOS `/usr/bin/time -l` process maxima. The cached test ran three fresh processes per bundle with default threads, lazy reference sessions and that bundle's own saved voice. Each process synthesized the same nine requests. These are desktop measurements.
+
+For the audio test, each bundle processed the reference and generated its own semantic tokens for nine segments at seeds 42 and 137. With controlled latent noise, Quality INT8 matched FP32 on all 65 streaming windows and 18 whole utterances. Mobile text matched all phone sequences and 10 semantic sequences. Mean absolute duration change was 36 ms, with a maximum of 440 ms. The meeting-time example has a shorter pause after 十三日. Speaker cosine measures voice similarity. The listening comparison covers a small sample.
+
+The Rust pronunciation test matched FP32 on 40 targeted Mandarin sentences for both variants. Mobile text changed 246 of 7164 G2PW choices on synthetic sequences covering 3582 polyphonic character IDs in two orders. This measures sensitivity to the model change. The test has no ground-truth pronunciation labels.
 
 ## Integrated streaming results
 

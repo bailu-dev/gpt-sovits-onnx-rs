@@ -7,7 +7,7 @@ source "${SCRIPT_DIR}/lib/common.sh"
 
 VERSION=""
 EXPORT_NAME=""
-NO_QUANT=true
+NO_QUANT=""
 OUTPUT_DIR=""
 SMOKE_TEST=false
 VITS_ONLY=false
@@ -16,6 +16,7 @@ SHARED_KV=false
 PREOPTIMIZE_CPU=false
 MODEL_PATH=""
 PROFILE="quality"
+ORDINARY=false
 VITS_CALIBRATION_DIR=""
 REF_AUDIO=""
 REF_TEXT=""
@@ -36,14 +37,16 @@ Options:
   --shared-kv             Export the T2S step decoder with reusable CPU KV buffers
   --preoptimize-cpu       Pre-fuse selected CPU graphs in the exported bundle
   --model-path PATH       Checkpoint directory (default: staged official models)
-  --profile PROFILE       quality (default), compact, rtf, or mobile
+  --profile PROFILE       quality (default), quality-original, compact, rtf, or mobile
+                          Pro Quality and Mobile cache SoVITS conditioning per sentence
+  --ordinary              Keep the ordinary model layout for manual splitting or QNN
   --vits-calibration-dir PATH  Mobile VITS INT8 calibration inputs (.npz)
   --ref-audio PATH        Reference WAV path for the smoke test
   --ref-text TEXT         Accurate reference transcription (required for smoke test)
   --text TEXT             Text to synthesize (required for smoke test)
   --output-dir PATH       Copy/symlink final bundle here (optional)
-  --no-quant              Export floating-point models (default)
-  --quant                 Apply the selected quantization profile
+  --no-quant              Export ordinary floating-point models
+  --quant                 Apply quantization (automatic for Pro Quality and Mobile)
   --smoke-test            Run cargo gpt_sovits_demo with the supplied reference WAV and text
   -h, --help              Show this help
 EOF
@@ -54,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     --vits-only) VITS_ONLY=true; shift ;;
     --vits-conv-transpose) VITS_CONV_TRANSPOSE=true; shift ;;
     --shared-kv) SHARED_KV=true; shift ;;
+    --ordinary) ORDINARY=true; shift ;;
     --preoptimize-cpu) PREOPTIMIZE_CPU=true; shift ;;
     --model-path) MODEL_PATH="$2"; shift 2 ;;
     --profile) PROFILE="$2"; shift 2 ;;
@@ -116,9 +120,24 @@ resolve_env_manager
 
 MODEL_STAGE="${MODEL_PATH:-${GPT_SOVITS_ROOT}/models/export/${VERSION}}"
 case "${PROFILE}" in
-    quality|compact|rtf|mobile) ;;
-    *) die "Choose a profile from quality, compact, rtf, and mobile" ;;
+    quality|quality-original|compact|rtf|mobile) ;;
+    *) die "Unknown export profile: ${PROFILE}" ;;
 esac
+INCREMENTAL=false
+if [[ ( "${PROFILE}" == quality || "${PROFILE}" == mobile ) &&
+      ( "${VERSION}" == v2Pro || "${VERSION}" == v2ProPlus ) ]]; then
+    NO_QUANT=${NO_QUANT:-false}
+    if ! $NO_QUANT && ! $ORDINARY; then
+        INCREMENTAL=true
+        if ! $VITS_ONLY; then SHARED_KV=true; fi
+        if [[ "${PROFILE}" == quality ]] && $VITS_CONV_TRANSPOSE; then
+            die "Incremental Quality uses packed upsamplers. Select --profile quality-original for --vits-conv-transpose."
+        fi
+    fi
+elif [[ "${PROFILE}" == quality ]]; then
+    PROFILE=quality-original
+fi
+NO_QUANT=${NO_QUANT:-true}
 if [[ -n "${VITS_CALIBRATION_DIR}" ]]; then
     [[ "${PROFILE}" == mobile && "${NO_QUANT}" == false ]] || die "VITS calibration requires --quant --profile mobile"
     [[ -d "${VITS_CALIBRATION_DIR}" ]] || die "Calibration directory missing: ${VITS_CALIBRATION_DIR}"
@@ -161,7 +180,13 @@ G2P_EN_SRC="${GPT_SOVITS_ROOT}/models/g2p_en"
 mkdir -p "${RAW_DIR}/g2p_en"
 cp "${G2P_EN_SRC}/encoder_model.onnx" "${G2P_EN_SRC}/decoder_model.onnx" "${RAW_DIR}/g2p_en/"
 
-OPT_ARGS=(--input-dir "${RAW_DIR}" --output-dir "${PATCHED_DIR}" --profile "${PROFILE}")
+OPT_DIR="${PATCHED_DIR}"
+if $INCREMENTAL; then
+    WORK_DIR="$(mktemp -d "${GPT_SOVITS_ROOT}/.incremental.XXXXXXXX")"
+    trap 'rm -rf "${WORK_DIR}"' EXIT
+    OPT_DIR="${WORK_DIR}/ordinary"
+fi
+OPT_ARGS=(--input-dir "${RAW_DIR}" --output-dir "${OPT_DIR}" --profile "${PROFILE}")
 if $NO_QUANT; then
     OPT_ARGS+=(--no-quant)
 fi
@@ -172,15 +197,23 @@ fi
 log_info "Running optimize_aio.py"
 run_python "${ONNX_RS_ROOT}/scripts/optimize_aio.py" "${OPT_ARGS[@]}"
 
-mkdir -p "${PATCHED_DIR}/g2p_en"
-cp "${G2P_EN_SRC}/encoder_model.onnx" "${G2P_EN_SRC}/decoder_model.onnx" "${PATCHED_DIR}/g2p_en/"
+mkdir -p "${OPT_DIR}/g2p_en"
+cp "${G2P_EN_SRC}/encoder_model.onnx" "${G2P_EN_SRC}/decoder_model.onnx" "${OPT_DIR}/g2p_en/"
 
 if $PREOPTIMIZE_CPU; then
     log_info "Pre-fusing selected CPU graphs"
-    run_python "${ONNX_RS_ROOT}/scripts/preoptimize_cpu.py" "${PATCHED_DIR}"
+    run_python "${ONNX_RS_ROOT}/scripts/preoptimize_cpu.py" "${OPT_DIR}"
 fi
 
 VALIDATION_ARGS=(--bundle-dir "${PATCHED_DIR}")
+if $INCREMENTAL; then
+    log_info "Building incremental ${PROFILE} with per-sentence SoVITS conditioning"
+    export PYTHONPATH="${ONNX_RS_ROOT}:${GPT_SOVITS_ROOT}/GPT_SoVITS${PYTHONPATH:+:${PYTHONPATH}}"
+    run_python "${ONNX_RS_ROOT}/scripts/pack_mobile.py" --profile "${PROFILE}" "${OPT_DIR}" "${WORK_DIR}/packed"
+    mkdir -p "${PATCHED_DIR}"
+    rsync -a "${WORK_DIR}/packed/" "${PATCHED_DIR}/"
+    VALIDATION_ARGS+=(--expect-streaming)
+fi
 if [[ "${VERSION}" == v2Pro || "${VERSION}" == v2ProPlus ]]; then
     VALIDATION_ARGS+=(--expect-v2pro)
 fi

@@ -47,9 +47,9 @@ def parse_args():
         help="Disable INT8 quantization for applicable models",
     )
     parser.add_argument(
-        "--profile", choices=("compact", "quality", "rtf", "mobile"), default="compact",
-        help="compact: existing INT4/INT8 policy; quality: INT8 text weights; "
-             "rtf: quality text weights plus INT4 T2S step projections; "
+        "--profile", choices=("compact", "quality", "quality-original", "rtf", "mobile"), default="quality",
+        help="compact: existing INT4/INT8 policy; quality: dynamic INT8 text; "
+             "quality-original: blockwise INT8 text; rtf: blockwise text plus INT4 T2S step projections; "
              "mobile: dynamic INT8 text/prefill plus INT4 T2S step projections",
     )
     parser.add_argument(
@@ -179,7 +179,7 @@ def quantize_mobile_vits(model, output_path, calibration_dir):
 
 
 def process_model(
-    file_path: str, output_path: str, use_quant: bool, profile: str = "compact",
+    file_path: str, output_path: str, use_quant: bool, profile: str = "quality",
     vits_calibration_dir: Path | None = None,
 ) -> str:
     """Process and optimize an ONNX model."""
@@ -215,10 +215,10 @@ def process_model(
         )
         model = version_converter.convert_version(optimized_model.model, 21)
         # model = slim(model)
-        if use_quant and profile == "mobile":
+        if use_quant and profile in ("quality", "mobile"):
             quantize_mobile_matmuls(model, output_path)
             return output_path
-        if use_quant and profile in ("quality", "rtf"):
+        if use_quant and profile in ("quality-original", "rtf"):
             return quantize_text_quality(model, output_path)
         if use_quant:
             quant_config = matmul_nbits_quantizer.DefaultWeightOnlyQuantConfig(
@@ -266,11 +266,12 @@ def process_model(
     logger.info(f"Opset conversion done for: {output_path}")
     if output_lower == "g2pw.onnx":
         share_g2pw_context(model)
-    if use_quant and profile == "mobile" and output_lower in ("g2pw.onnx", "t2s_fs_decoder.onnx"):
+    if use_quant and ((profile in ("quality", "mobile") and output_lower == "g2pw.onnx")
+                      or (profile == "mobile" and output_lower == "t2s_fs_decoder.onnx")):
         quantize_mobile_matmuls(model, output_path)
         return output_path
     if use_quant and "g2p" in output_lower:
-        if profile in ("quality", "rtf"):
+        if profile in ("quality-original", "rtf"):
             return quantize_text_quality(model, output_path)
         quant_config = matmul_nbits_quantizer.DefaultWeightOnlyQuantConfig(
             block_size=64,  # 2's exponential and >= 16

@@ -65,6 +65,14 @@ class T2sCpuTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             simplify_prefill(graph)
         graph.node[4].op_type = "Greater"
+        inverted = h.make_graph(nodes, "inverted", [], [], weights)
+        inverted.node.insert(7, h.make_node("Not", ["mask"], ["visible"]))
+        inverted.node[8].input[0] = "visible"
+        with self.assertRaises(ValueError):
+            simplify_prefill(inverted)
+        inverted.node[8].input[:] = ["visible", "zero", "neg_inf"]
+        simplify_prefill(inverted)
+        self.assertFalse(any(n.op_type == "IsNaN" for n in inverted.node))
         simplify_prefill(graph)
         self.assertEqual(sum(n.op_type == "Where" for n in graph.node), 1)
         self.assertTrue(all(n.input[0].endswith("/p") for n in graph.node if n.op_type == "Identity"))

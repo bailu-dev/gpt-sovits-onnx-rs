@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 
 import numpy as np
@@ -5,7 +7,7 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 from onnx.reference import ReferenceEvaluator
 
-from optimize_streaming_cpu import optimize_text
+from optimize_streaming_cpu import optimize_text, prepare_text
 
 
 def projection(bias=True):
@@ -33,6 +35,20 @@ def projection(bias=True):
 
 
 class StreamingCpuTests(unittest.TestCase):
+    def test_incremental_preserves_quality_graphs_and_fp32_remains_available(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder)
+            files = [bundle / name for name in ("bert.onnx", "g2pW.onnx")]
+            original = projection().SerializeToString()
+            for file in files:
+                file.write_bytes(original)
+            prepare_text(bundle, "incremental")
+            for file in files:
+                self.assertEqual(file.read_bytes(), original)
+            prepare_text(bundle, "incremental-fp32")
+            for file in files:
+                self.assertEqual(onnx.load(file).graph.node[0].op_type, "MatMul")
+
     def test_expanded_matches_block_arithmetic(self):
         for bias in (True, False):
             with self.subTest(bias=bias):

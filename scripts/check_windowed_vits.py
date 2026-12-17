@@ -42,6 +42,7 @@ def compare(source, target, cases, output):
     if noise_name != other_name:
         raise ValueError("expected matching VITS noise nodes")
     baseline_trim = any(v.name == "stream_trim_frames" for v in baseline.get_inputs())
+    target_trim = any(v.name == "stream_trim_frames" for v in optimized.get_inputs())
     condition = None
     if any(v.name.startswith(PREFIX) for v in optimized.get_inputs()):
         options = ort.SessionOptions()
@@ -74,7 +75,10 @@ def compare(source, target, cases, output):
             begin = perf_counter()
             full, = baseline.run(None, original)
             middle = perf_counter()
-            feeds["stream_trim_frames"] = np.array([left, right], np.int64)
+            if target_trim:
+                feeds["stream_trim_frames"] = np.array([left, right], np.int64)
+            else:
+                left = right = 0
             crop, = optimized.run(None, {**cached, **feeds})
             end = perf_counter()
             expected = full[left * 640:len(full) - right * 640]

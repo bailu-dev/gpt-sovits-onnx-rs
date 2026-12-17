@@ -32,6 +32,25 @@ def fixture():
 
 
 class ConditionTests(unittest.TestCase):
+    def test_mobile_caches_features_without_adding_window_trimming(self):
+        ref, model = fixture()
+        del model.graph.input[-1]
+        condition, decoder = split_condition(model)
+        validate_condition(ref, condition, decoder)
+        self.assertEqual(len(condition.graph.output), 20)
+        self.assertEqual({v.name for v in decoder.graph.input},
+                         {"pred_semantic", "stream_start_frame", *(v.name for v in condition.graph.output)})
+        self.assertIn("RandomNormalLike", [n.op_type for n in decoder.graph.node])
+        decoder.graph.input[1].type.tensor_type.shape.dim[0].dim_value = 2
+        with self.assertRaisesRegex(ValueError, "stream_start_frame"):
+            validate_condition(ref, condition, decoder)
+
+    def test_streaming_offset_is_required(self):
+        _, model = fixture()
+        del model.graph.input[3]
+        with self.assertRaisesRegex(ValueError, "streaming VITS"):
+            split_condition(model)
+
     def test_random_and_semantic_nodes_stay_in_the_renderer(self):
         ref, model = fixture()
         self.assertEqual(set(condition_boundary(model.graph)),

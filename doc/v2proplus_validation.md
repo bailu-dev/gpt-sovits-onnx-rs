@@ -33,4 +33,3 @@ python scripts/compare_infer_metrics.py --model-path "$MODEL_DIR" --seed 42 \
 ```
 
 对照包含 T2S 采样及停止行为、VITS 输出长度裁切和说话人模型的 Kaldi 滤波器组特征。
-[整段推理耗时](pytorch_vs_onnx_speed.md)

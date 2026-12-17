@@ -97,6 +97,23 @@ def incremental(source, staged, scratch):
     onnx.save(decoder, staged / "vits.onnx")
 
 
+def prepare_text(bundle: Path, profile: str):
+    # Keep the source Quality graphs byte-for-byte, including FP32 activations.
+    if profile == "incremental":
+        return
+    for filename in ("bert.onnx", "g2pW.onnx"):
+        path = bundle / filename
+        model = onnx.load(path)
+        if profile == "incremental-fp32" and not any(
+                n.op_type == "MatMulNBits" for n in model.graph.node):
+            del model
+            continue
+        count = optimize_text(model, expand=profile != "mixed")
+        onnx.save(model, path)
+        del model
+        print(f"{filename}: {count} projections", flush=True)
+
+
 def build(source: Path, target: Path, profile: str):
     source = source.resolve(strict=True)
     target = target.resolve()
@@ -106,17 +123,8 @@ def build(source: Path, target: Path, profile: str):
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         staged = Path(directory) / "bundle"
         shutil.copytree(source, staged)
-        for filename in ("bert.onnx", "g2pW.onnx"):
-            model = onnx.load(source / filename)
-            if profile == "incremental" and not any(
-                    n.op_type == "MatMulNBits" for n in model.graph.node):
-                del model
-                continue
-            count = optimize_text(model, expand=profile != "mixed")
-            onnx.save(model, staged / filename)
-            del model
-            print(f"{filename}: {count} projections", flush=True)
-        if profile == "incremental":
+        prepare_text(staged, profile)
+        if profile in ("incremental", "incremental-fp32"):
             incremental(source, staged, Path(directory))
         elif profile == "mixed":
             from step_decoder import quantize_step_decoder
@@ -132,7 +140,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
-    parser.add_argument("--profile", choices=("expanded", "mixed", "incremental"), default="expanded",
-                        help="expanded text, mixed quantization, or incremental FP32 streaming")
+    parser.add_argument("--profile", default="expanded",
+                        choices=("expanded", "mixed", "incremental", "incremental-fp32"),
+                        help="incremental preserves source text weights, incremental-fp32 expands Q8 projections")
     args = parser.parse_args()
     build(args.source, args.target, args.profile)

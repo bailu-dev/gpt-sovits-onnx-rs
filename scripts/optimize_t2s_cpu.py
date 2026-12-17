@@ -55,6 +55,10 @@ def simplify_prefill(graph):
         scores, = inputs(probs, "Softmax")
         _, bias = inputs(scores, "Add")
         mask, masked, visible = inputs(bias, "Where")
+        # Some exporters emit Where(Not(mask), 0, -inf) for the same bias.
+        if mask in nodes and nodes[mask].op_type == "Not":
+            mask, = inputs(mask, "Not")
+            masked, visible = visible, masked
         check_mask(mask)
         if (inputs(condition, "IsNaN") != (probs,) or scalar(fallback) != 0
                 or scalar(masked) != -float("inf") or scalar(visible) != 0

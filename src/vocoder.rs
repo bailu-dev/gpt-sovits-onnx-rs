@@ -54,8 +54,7 @@ impl Vocoder {
         let condition = if cached > 0 {
             let session =
                 crate::create_onnx_cpu_session(path.with_file_name("vits_condition.onnx"))?;
-            if !windowed
-                || !stream_tail
+            if !stream_tail
                 || latent_history
                 || session.inputs().len() != 2
                 || !["text_seq", "ge"]
@@ -501,8 +500,8 @@ pub(crate) mod qnn {
                 if samples.len() != WINDOW * VITS_UPSAMPLE_RATE {
                     return Err(GSVError::from("unexpected HTP VITS PCM length"));
                 }
-                let pcm = &samples[(cursor - offset) * VITS_UPSAMPLE_RATE
-                    ..(stop - offset) * VITS_UPSAMPLE_RATE];
+                let pcm = &samples
+                    [(cursor - offset) * VITS_UPSAMPLE_RATE..(stop - offset) * VITS_UPSAMPLE_RATE];
                 if !emit(pcm, stop == frames) {
                     return Ok(false);
                 }

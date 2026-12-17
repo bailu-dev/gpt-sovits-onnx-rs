@@ -1,11 +1,17 @@
-"""Split per-sentence conditioning from the windowed v2Pro decoder."""
+"""Split per-sentence conditioning from a streaming v2Pro decoder."""
 
 import onnx
 from onnx import TensorProto, helper
 
 CONDITION = "vits_condition.onnx"
 PREFIX = "vits_cond_"
-DYNAMIC = ("pred_semantic", "stream_start_frame", "stream_trim_frames")
+
+
+def dynamic_inputs(graph):
+    inputs = ["pred_semantic", "stream_start_frame"]
+    if any(v.name == "stream_trim_frames" for v in graph.input):
+        inputs.append("stream_trim_frames")
+    return inputs
 
 
 def condition_boundary(graph):
@@ -29,8 +35,9 @@ def condition_boundary(graph):
 
 def split_condition(model):
     graph = model.graph
-    if {v.name for v in graph.input} != {"text_seq", "ge", *DYNAMIC}:
-        raise ValueError("expected windowed VITS with split speaker features")
+    dynamic = dynamic_inputs(graph)
+    if {v.name for v in graph.input} != {"text_seq", "ge", *dynamic}:
+        raise ValueError("expected streaming VITS with split speaker features")
     boundary = condition_boundary(graph)
     if len(boundary) != 20 or {"text_seq", "ge"}.intersection(boundary):
         raise ValueError("expected the 20 v2Pro sentence conditioning tensors")
@@ -57,7 +64,7 @@ def split_condition(model):
     extractor = onnx.utils.Extractor(model)
     outputs = list(rename.values())
     condition = extractor.extract_model(["text_seq", "ge"], outputs)
-    decoder = extractor.extract_model([*DYNAMIC, *outputs], ["audio"])
+    decoder = extractor.extract_model([*dynamic, *outputs], ["audio"])
     for part in (condition, decoder):
         onnx.checker.check_model(part)
     return condition, decoder

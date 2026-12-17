@@ -1,6 +1,6 @@
 # 模型导出与部署
 
-从 GPT-SoVITS 检查点导出模型时，先生成普通 ONNX 包，再按需要构建流式 VITS。
+Pro 系列默认导出增量流式 Quality，文本部分使用 Mobile 动态 INT8。
 已有模型包可以直接使用[项目快速开始](../Readme.md#快速开始)或[校验命令](#流式-vits-导出)。
 
 ## 从权重导出
@@ -17,12 +17,32 @@ export ENV_MANAGER=uv
 ```
 
 已有 `gpt-sovits-upstream/.venv` 且具备上游依赖和 [ONNX 工具](requirements.txt)时，
-可复用该环境执行后续步骤。下面的命令生成 `mobile` 普通包。
-使用 `quality` 作为精度优先配置时，将 `--profile mobile` 换成 `--profile quality`。
+可复用该环境执行后续步骤。v2Pro 和 v2ProPlus 默认使用 `quality`，自动启用动态 INT8
+文本投影、INT8 描述表、共享 KV、GPT 预填充优化、增量 SoVITS、权重共享和无损 FP16 存储。
+GPT 和 SoVITS 使用 FP32 计算。下面的命令将成品复制到 Rust 示例的默认模型路径。
+
+```bash
+MODEL_DIR="$PWD/models/gpt-sovits/V2Pro-quality"
+./scripts/export/05_export.sh --version v2Pro --export-name v2pro-quality-incremental \
+  --output-dir "$MODEL_DIR"
+```
+
+`--quant --profile quality-original` 保留旧版分块 INT8 文本投影并导出普通图。
+`--no-quant` 导出普通浮点包。Android 选用 `mobile`，自动打包增量 SoVITS。
+
+```bash
+./scripts/export/05_export.sh --version v2Pro --export-name v2pro-incremental-mobile \
+  --profile mobile --preoptimize-cpu
+MODEL_DIR=gpt-sovits-upstream/onnx-patched/v2pro-incremental-mobile
+```
+
+### 手动拆图与 QNN
+
+需要单独处理流式图或准备 QNN 模型时，用 `--ordinary` 生成普通包。
 
 ```bash
 ./scripts/export/05_export.sh --version v2Pro --export-name v2pro-mobile \
-  --quant --profile mobile --shared-kv --preoptimize-cpu
+  --ordinary --quant --profile mobile --shared-kv --preoptimize-cpu
 MODEL_DIR=gpt-sovits-upstream/onnx-patched/v2pro-mobile
 PYTHON=gpt-sovits-upstream/.venv/bin/python
 ```
@@ -49,14 +69,79 @@ rsync -a --exclude='/vits.onnx' "$CACHED_DIR/" "$STREAM_DIR/"
 用流式推理 CLI 时，将 `--model-path` 指向 `$STREAM_DIR` 并传入 `--stream`。
 整段推理可使用 `$MODEL_DIR` 或拆出参考图后的 `$CACHED_DIR`。
 
+## 压缩 Quality 模型包
+
+新版 `V2Pro-quality/` 和 `V2Pro-mobile/` 均已打包，可按[快速开始](../Readme.md#快速开始)直接下载。
+以下步骤用于重新打包[旧版模型](https://huggingface.co/mikv39/gpt-sovits-onnx-custom/tree/061b4e1dcc2f796cda299f53d47feb1290fbb2e0)。
+已有旧版 `quality/` 时，用上面步骤 01 至 03 的 Python 环境运行下列命令。
+将同版本的 `mobile/bert.onnx` 和 `mobile/g2pW.onnx` 放在并列的 `mobile/` 中。
+脚本自动构建增量流式模型，保留已有的整段图。普通 Pro 包会先拆出参考音和整段图。
+已有 `vits_condition.onnx` 和 `t2s_shared.data` 的增量包可直接进入打包阶段。
+
+```bash
+MODEL_ROOT="$PWD/models/gpt-sovits"
+PYTHON=gpt-sovits-upstream/.venv/bin/python
+export PYTHONPATH="$PWD:$PWD/gpt-sovits-upstream/GPT_SoVITS"
+MODEL_DIR="$MODEL_ROOT/v2pro-incremental-quality-mobile-text"
+"$PYTHON" scripts/pack_mobile.py --profile quality "$MODEL_ROOT/quality" "$MODEL_DIR"
+```
+
+### 在 Quality 中使用 Mobile 文本模型
+
+`quality` 默认读取并列的 `mobile/`，也可通过 `--mobile-text-from PATH` 指定文本目录。
+从检查点导出时，脚本直接在原始 BERT 和 G2PW 上使用 Mobile 的动态 INT8 量化。
+两张 G2PW 描述表按行量化为 INT8，保留全部读音列。切换文本模型后，用新包重新生成参考音缓存。
+部分发音和停顿可能变化，详见[三组对照](../doc/t2s_cpu.md#incremental-quality-text-models)。
+
+脚本将跨图重复的权重写入 `vits_shared.data` 和 `t2s_shared.data`，部署时与 ONNX 图一起复制。
+至少 64 KiB 的 FP32 常量经 FP16 往返转换后逐字节一致时才压缩，运行时还原为 FP32。
+用 `--profile quality-original` 打包已有流式目录可以保留其文本图与流式结构。
+如需原始分块 INT8 文本和增量 SoVITS 的组合，先[生成增量流式包](#增量流式推理)，
+再用 `--profile quality-original` 打包。
+
+## 压缩 mobile 模型包
+
+用项目 Python 环境将已导出的 v2Pro `mobile/` 转换到新目录。输入可以是旧版（`061b4e1`）的
+`mobile/` 或上一版已共享权重的 Mobile 包。脚本校验流式包后再写入目标目录，并保留已有的
+`vits_non_streaming.onnx` 和附属文件。
+
+```bash
+MODEL_ROOT="$PWD/models/gpt-sovits"
+MODEL_DIR="$MODEL_ROOT/v2pro-incremental-mobile"
+gpt-sovits-upstream/.venv/bin/python scripts/pack_mobile.py --profile mobile \
+  "$MODEL_ROOT/mobile" "$MODEL_DIR"
+```
+
+Mobile 的 `vits_condition.onnx` 在每句话开始时计算 20 个文本和说话人特征，后续音频块复用这些特征。
+保留原有量化生成器和 `stream_start_frame` 接口，由 Rust 处理重叠与拼接。
+部署时使用本版 Rust 运行时，并将条件图和 `vits_shared.data` 随模型一起复制。
+见[移动版实测](../doc/perf_record.md#mobile-句级条件缓存)。
+
+G2PW 的两张描述表逐行量化为 INT8，每行保留全部读音列，查表后仅还原命中的行。
+词典可在现有字符和读音 ID 范围内调整映射。此步骤有量化误差，可能影响多音字判定。
+其他大块 FP32 常量仅在 FP16 往返转换逐字节一致时压缩，运行时还原为 FP32。
+后者主要节省存储空间。部署时可用 `TTSModel::from_bundle_lazy_reference` 配合
+`restore_reference` 加载已缓存的参考音特征，降低内存峰值。
+
+打包时，脚本将 `vits.onnx`、`vits_condition.onnx`、`vits_non_streaming.onnx`、`vits_ref.onnx` 中跨图重复的
+权重写入同目录的 `vits_shared.data`。部署时将该文件与 ONNX 图一起复制，切换为整段图时也保留它。
+每个图保留自己的输入、输出和张量形状。原包仅含流式图且没有可共享权重时，脚本保留内联权重。
+
+已有内联权重的模型包可以单独执行 SoVITS 共享。下面的命令原样复制 GPT、G2PW 和其余文件。
+
+```bash
+gpt-sovits-upstream/.venv/bin/python scripts/pack_mobile.py --share-vits-only \
+  "$MODEL_ROOT/mobile" "$MODEL_ROOT/mobile-vits-shared"
+```
+
 ## 流式 VITS 导出
 
 普通包和流式包都以 `vits.onnx` 为主图文件名，图的输入和调用入口如下。
 
 | 模型包 | 生成步骤 | VITS 输入 | 使用方式 |
 | --- | --- | --- | --- |
-| 普通包 | `05_export.sh` | 文本、语义 token、参考音和可选说话人特征，拆分参考音后使用 `ge` | 非流式。CLI 默认模式或 Rust `synthesize_sync` 返回完整 PCM |
-| 流式包 | 参考音拆分后运行 `vits_streaming.py` | 在普通图基础上增加 `stream_start_frame` | CLI `--stream` 或 Rust `synthesize_token_chunks_sync`，按 Adaptive 逐块返回 PCM |
+| 普通包 | `05_export.sh --no-quant` | 文本、语义 token、参考音和可选说话人特征，拆分参考音后使用 `ge` | 非流式。CLI 默认模式或 Rust `synthesize_sync` 返回完整 PCM |
+| 流式包 | Pro 的 Quality、Mobile 或参考音拆分后运行 `vits_streaming.py` | 含 `stream_start_frame`，增量包另含句级条件输入 | CLI `--stream` 或 Rust `synthesize_token_chunks_sync`，按 Adaptive 逐块返回 PCM |
 
 校验脚本用 `--expect-ordinary` 或 `--expect-streaming` 检查图类型，`--expect-v2pro` 检查
 Pro 系列模型接口和说话人模型。已有模型包可以用本地已安装的 `onnx` 和 `onnxruntime` 校验，
@@ -110,8 +195,10 @@ ROOT=models/gpt-sovits
 ## 增量流式推理
 
 `incremental` 从 Bailu v2Pro quality 句内流式包一次生成完整的 CPU 推理目录。
-它展开 Q8 文本投影，精简 GPT 预填充，共享两个解码图的 FP32 权重，并拆出每句话的
-SoVITS 条件计算。输入也可使用已生成的 windowed 或 compact 流式目录。
+它原样复制 BERT 和 G2PW，精简 GPT 预填充，共享两个解码图的 FP32 权重，并拆出每句话的
+SoVITS 条件计算。以原始 Quality 为输入时保留分块 INT8 权重和 FP32 激活。输入也可使用
+已有的 windowed 或 compact 目录，已展开的 FP32 文本图仍为 FP32。
+要复现旧版从 Quality 展开文本权重的流程，使用 `--profile incremental-fp32`。
 在项目根目录运行，输出路径使用新目录。
 
 ```bash
@@ -149,14 +236,14 @@ ROOT=models/gpt-sovits
 
 ## Android CPU 低延迟导出
 
-`mobile` 是 Android CPU 部署配置。`05_export.sh` 默认输出浮点图，传入 `--quant`
-后应用所选量化配置。
+`mobile` 是 Android CPU 部署配置。Pro 系列默认使用 `quality`，其他配置使用 `--quant --profile NAME`。
 
 | 配置 | BERT / G2PW | T2S 首步 | T2S 逐 token | VITS |
 | --- | --- | --- | --- | --- |
-| `quality` | 分块 INT8 权重，FP32 激活 | FP32 | FP32 | FP32 |
-| `mobile` | 动态 INT8 投影 | 动态 INT8 投影 | 分块 INT4 投影，FP32 词表输出层 | 默认 FP32，可选卷积 INT8 校准 |
-| `rtf` | 同 `quality` | FP32 | 分块 INT4 投影，FP32 词表输出层 | FP32 |
+| `quality` | 动态 INT8 投影及 INT8 描述表 | FP32，共享权重 | FP32，共享权重 | 增量 FP32 |
+| `quality-original` | 分块 INT8 权重，FP32 激活 | FP32 | FP32 | FP32 |
+| `mobile` | 动态 INT8 投影及 INT8 描述表 | 动态 INT8 投影 | 分块 INT4 投影，FP32 词表输出层 | 增量 FP32，可选卷积 INT8 校准 |
+| `rtf` | 同 `quality-original` | FP32 | 分块 INT4 投影，FP32 词表输出层 | FP32 |
 | `compact` | 分块 INT4 权重 | 动态 INT8 | 动态 INT8 | FP32 |
 
 已有代表性输入时，给 `--quant --profile mobile` 加上

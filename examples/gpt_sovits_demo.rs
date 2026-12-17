@@ -5,9 +5,20 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Instant;
 
+fn default_model_path() -> PathBuf {
+    let root = PathBuf::from("models/gpt-sovits");
+    let published = root.join("V2Pro-quality");
+    let local = root.join("v2pro-incremental-quality-mobile-text");
+    if !published.is_dir() && local.is_dir() {
+        local
+    } else {
+        published
+    }
+}
+
 #[derive(Parser, Debug)]
 struct Args {
-    #[arg(long, default_value = "gpt-sovits-upstream/onnx-patched/v2pro-quality")]
+    #[arg(long, default_value_os_t = default_model_path())]
     model_path: PathBuf,
     /// Override the model bundle's infer_params.json.
     #[arg(long)]
@@ -38,7 +49,7 @@ struct Args {
     repetition_penalty: Option<f32>,
     #[arg(long)]
     seed: Option<u64>,
-    /// Stream PCM with adaptive blocks. Requires a streaming VITS graph.
+    /// Require adaptive PCM streaming. Streaming graphs select this mode automatically.
     #[arg(long)]
     stream: bool,
     /// First adaptive block in semantic tokens.
@@ -55,7 +66,11 @@ struct Args {
     #[arg(long, default_value = "output.wav")]
     output: String,
     /// Write representative VITS inputs for QNN calibration and exit.
-    #[arg(long, conflicts_with = "stream", help_heading = "Optional QNN pipeline")]
+    #[arg(
+        long,
+        conflicts_with = "stream",
+        help_heading = "Optional QNN pipeline"
+    )]
     dump_qnn_inputs: Option<PathBuf>,
     /// Directory containing the Qualcomm QNN provider and runtime libraries.
     #[cfg(target_os = "android")]
@@ -63,7 +78,11 @@ struct Args {
     qnn_libraries: Option<PathBuf>,
     /// Compile an EPContext beside the generator before running inference.
     #[cfg(target_os = "android")]
-    #[arg(long, requires = "qnn_libraries", help_heading = "Optional QNN pipeline")]
+    #[arg(
+        long,
+        requires = "qnn_libraries",
+        help_heading = "Optional QNN pipeline"
+    )]
     compile_qnn_context: bool,
 }
 
@@ -337,7 +356,7 @@ fn main() -> Result<(), GSVError> {
         return Ok(());
     }
 
-    let mode = if args.stream {
+    let mode = if args.stream || model.has_streaming_vits() {
         Mode::Streaming
     } else {
         Mode::Synchronous

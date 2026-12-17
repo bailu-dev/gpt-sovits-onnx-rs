@@ -4,8 +4,8 @@
 
 GPT-SoVITS ONNX RS 是 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) 的优化推理库。
 项目提供改进的 ONNX 导出脚本和基于 Rust、ONNX Runtime 的 CPU 推理运行时，支持 x86-64
-和 arm64。以 v2Pro 为例，实测 CPU 句内流式合成在 Galaxy S25 Ultra 上约为实时的 **3.7 倍**，
-在 Mac M4 Pro 上约为实时的 **9.3 倍**。
+和 arm64。使用 v2Pro **Mobile** 在 CPU 上流式合成普通话，Galaxy S25 Ultra 的速度约为实时的
+**3.8 倍**，Mac M4 Pro 约为 **12.0 倍**。
 
 给定参考 WAV、它的准确转录和待朗读文本，库以参考音色生成 32 kHz 单声道音频。Rust 应用
 可以逐块接收 PCM 或一次取回整段音频，命令行示例可以用同一套模型直接生成 WAV。
@@ -29,9 +29,9 @@ GPT-SoVITS ONNX RS 是 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) 的�
   逐 token 解码复用缓冲区。导出工具可对 BERT、G2PW 和 T2S 采用不同的量化配置，并将适合
   CPU 的图融合提前到导出阶段。`mobile` 可用 INT4 权重减轻逐 token 投影的开销。
   [导出与量化配置](scripts/README.md#android-cpu-低延迟导出)
-- **增量流式推理。** [incremental 导出](scripts/README.md#增量流式推理)精简 GPT 预填充，
-  让两个解码图共用 FP32 权重，并在 GPT 解码期间为每句话预先计算一次文本和说话人特征。
-  Rust 自动识别新模型。[M4 Pro 实测](doc/t2s_cpu.md#integrated-streaming-results)
+- **增量流式推理。** [incremental 导出](scripts/README.md#增量流式推理)在 Quality 中精简 GPT 预填充，
+  让两个解码图共用 FP32 权重。两种预设都在 GPT 解码期间为每句话预先计算一次文本和说话人特征。
+  Rust 自动识别新模型。[M4 Pro 实测](doc/t2s_cpu.md#current-presets-on-mac-m4-pro-and-galaxy-s25-ultra)
 - **复用参考音计算。** 将 VITS 的参考音条件提取拆成独立图。同一音色的多次合成复用其
   条件向量和语义提示，宿主也可以跨模型实例保存和恢复这些特征。
 - **在一句话内部并行生成 PCM。** 流式 VITS 接收帧偏移，渲染当前波形块及拼接所需的上下文，
@@ -39,20 +39,35 @@ GPT-SoVITS ONNX RS 是 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) 的�
 
 ## CPU 性能
 
-下表使用 v2Pro 流式 ONNX，在相同的 25 条文本上热机运行，首块从 8 个语义 token 起步。
+2026 年 12 月 18 日，两台设备使用相同的 v2Pro 增量模型包和白露 09 参考音。每个预设
+热机测量 25 条普通话文本各两轮，首块从 8 个语义 token 起步。默认预设为 Quality。
 
-| 设备 | 平均首块 PCM | 平均 RTF |
-| --- | ---: | ---: |
-| Mac M4 Pro | 175 ms | 0.108 |
-| Galaxy S25 Ultra | 386 ms | 0.271 |
+| 设备 | 预设 | 平均首包 | 首包 P90 | 总 RTF | 实时倍速 | 峰值 RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Mac M4 Pro | Mobile | 153 ms | 227 ms | 0.083 | 12.0× | 3,081 MiB |
+| Mac M4 Pro | Quality | 195 ms | 283 ms | 0.122 | 8.2× | 3,549 MiB |
+| Galaxy S25 Ultra | Mobile | 371 ms | 465 ms | 0.266 | 3.8× | 2,218 MiB |
+| Galaxy S25 Ultra | Quality | 750 ms | 953 ms | 0.518 | 1.9× | 2,649 MiB |
 
-RTF 是合成耗时除以生成的音频时长，数值越低越快。两台设备在这组测试里均无模拟播放断供。
-S25 Ultra 另一次多句测试以 RTF 0.219 生成了 72 秒音频。上百秒的单句实测出现过重复和漏读，
-长文适合按自然句提交。[测试设置、各场景结果及 x86-64 历史数据](doc/perf_record.md)
+首包从提交文本计时到收到首块非空 PCM。总 RTF 是总合成耗时除以总音频时长，越低越快。
+Mac 使用 `--stream --block-tokens 8 --decoder-threads 2`，手机使用 4 线程共享 ORT 池。
+峰值 RSS 取独立推理进程两轮中的较高值，包含参考音处理。200 次测量的模拟播放断供均为零。
 
-M4 Pro 上可试用 `--stream --block-tokens 8 --decoder-threads 2`，单独限制 T2S 逐 token
-解码的线程数。另一次使用 Bailu `quality` 包的 32 对测试中，热机首包中位数从 295 ms
-降到 238 ms。短句分块后会多次调用 VITS，整句合成耗时可能增加。
+### Galaxy S25 Ultra 音质对比
+
+**手机实时对话推荐 [Mobile](scripts/README.md#压缩-mobile-模型包)。** 在 S25 Ultra 上，
+Mobile 比 Quality 平均早 380 ms 返回首块 PCM，峰值 RSS 低 431 MiB。两者在 1,822 个参考字上
+的回转写错误数仅差 2 个字。
+
+| 预设 | 回转写字错率 | 平均音色余弦相似度 | 同句真机试听 |
+| --- | ---: | ---: | --- |
+| Mobile | 1.32%（24/1,822） | 0.8495 | [试听 WAV](doc/audio/s25-mobile.wav) |
+| Quality | 1.21%（22/1,822） | 0.8553 | [试听 WAV](doc/audio/s25-quality.wav) |
+
+每个预设在手机上生成 50 段音频，在 Mac 上用 Qwen3-ASR 回转写，并用 `sv.onnx` 与白露 09 参考音
+比较音色。字错率也受识别误差影响。两段试听里的“坐一会儿”都听起来像“坐一块”。
+
+[完整报告](doc/perf_record.md) · [逐条计时](doc/benchmarks/streaming.csv) · [逐条转写与音频指标](doc/benchmarks/s25-audio.csv)
 
 ## 支持范围
 
@@ -66,29 +81,29 @@ M4 Pro 上可试用 `--stream --block-tokens 8 --decoder-threads 2`，单独限�
 
 ## 快速开始
 
-公开的 [v2Pro 模型仓库](https://huggingface.co/mikv39/gpt-sovits-onnx-custom)提供两个独立目录。
-桌面用 `quality/`，Android 用 `mobile/`。下面在 macOS 上用 `quality` 生成第一段 WAV。
-需要稳定版 Rust、CMake、Xcode Command Line Tools 和 Hugging Face CLI。
-示例用 `uvx` 启动 CLI，也可以使用已安装的 `hf`。
+默认 **Quality** 配置使用增量 GPT 和 SoVITS，搭配 Mobile 的 INT8 BERT 与 G2PW。
+[Hugging Face 模型包](https://huggingface.co/mikv39/gpt-sovits-onnx-custom)下载后即可使用。
+在项目根目录运行以下命令。macOS 示例使用稳定版 Rust、CMake、Xcode Command Line Tools 和 `uvx`。
 
 ```bash
 MODEL_ROOT="$PWD/models/gpt-sovits"
 uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
-  --include 'quality/**' --local-dir "$MODEL_ROOT"
-MODEL_DIR="$MODEL_ROOT/quality"
+  --include 'V2Pro-quality/**' --local-dir "$MODEL_ROOT"
+MODEL_DIR="$MODEL_ROOT/V2Pro-quality"
 ```
 
-用上面的白露参考音复现普通话试听。也可以换成自己的单声道 PCM16 WAV，建议时长 3–10 秒，并传入对应的准确转录。
+示例自动加载默认 Quality 包，用白露参考音进行流式合成。也可以换成自己的单声道 PCM16 WAV，建议时长 3–10 秒，并传入对应的准确转录。
 
 ```bash
 cargo run --release --example gpt_sovits_demo -- \
-  --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 \
+  --block-tokens 8 --seed 42 \
   --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
   --text '雨停以后，我们沿着河边慢慢走。远处灯塔的光，照在安静的水面上。' \
   --output speech.wav
 ```
 
 - **生成整段音频**可以使用本目录的 `vits_non_streaming.onnx`。[整段模型运行](https://huggingface.co/mikv39/gpt-sovits-onnx-custom#run)
+- **使用其他模型包**可传入 `--model-path /path/to/bundle`。请保留整个目录，包括共享权重文件 `.data`。
 - **在 Android 上运行**从下面的[真机构建与使用](#android-真机构建与使用)继续。
 - **导出自己的权重或量化模型**从[模型导出](scripts/README.md#从权重导出)开始。
 
@@ -164,20 +179,21 @@ cargo run --release --example gpt_sovits_demo -- \
 ## Android 真机构建与使用
 
 [Android TTS Demo](https://github.com/bailu-dev/gpt-sovits-android-tts) 是基于 Kotlin 和 Compose
-Material 3 的示例应用。可以用 v2Pro `mobile/` 模型试听文字、切换参考音、比较流式与整段合成的
+Material 3 的示例应用。可以用 v2Pro Mobile 模型试听文字、切换参考音、比较流式与整段合成的
 推理耗时，也可以设为 Android 的系统 TTS 引擎。Demo 的 README 提供 APK 构建和模型部署步骤。
 
 ### 在真机上运行命令行示例
 
 准备稳定版 Rust、CMake、原生构建工具、Android NDK、`curl`、`unzip` 和 `adb`。
-开发机可用 macOS 或 x86-64 Linux，目标为 `arm64-v8a`、API 28。下面下载适用于 Android CPU
-的 `mobile/`。如需自定义模型，可按[导出说明](scripts/README.md#从权重导出)生成自己的流式包。
+开发机可用 macOS 或 x86-64 Linux，目标为 `arm64-v8a`、API 28。下面使用 `uvx` 下载已打包的 `V2Pro-mobile/`。
+手机端通过 `vits_condition.onnx` 复用句级特征，通过 `vits_shared.data` 共享权重。
+如需自定义模型，可按[导出说明](scripts/README.md#从权重导出)生成自己的流式包。
 
 ```bash
 MODEL_ROOT="$PWD/models/gpt-sovits"
 uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
-  --include 'mobile/**' --local-dir "$MODEL_ROOT"
-MODEL_DIR="$MODEL_ROOT/mobile"
+  --include 'V2Pro-mobile/**' --local-dir "$MODEL_ROOT"
+MODEL_DIR="$MODEL_ROOT/V2Pro-mobile"
 
 rustup target add aarch64-linux-android
 export ANDROID_NDK_ROOT=/path/to/android-ndk
