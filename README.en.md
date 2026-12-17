@@ -2,27 +2,57 @@
 
 [简体中文](Readme.md) · **English**
 
-GPT-SoVITS ONNX RS is an optimized inference library for
-[GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS). It provides ONNX export tools
-and a Rust runtime built on ONNX Runtime for x86-64 and arm64 CPUs.
-In CPU tests, the v2Pro **Mobile** preset streamed Mandarin speech at **3.8× real time**
-on a Galaxy S25 Ultra and **12.0× real time** on a Mac M4 Pro.
+**Voice cloning and streaming text-to-speech in Rust, running locally on your CPU.**
 
-[V5 Turbo Quality](doc/v5_comparison.md) shares the V2Pro Quality frontend and GPT. Its [local ONNX export](doc/v5_turbo.md#reproduce) adds 415 MiB for 48 kHz speech. The same `V5Turbo-quality/` files support both playback modes.
+Provide a short recording and its transcript. [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) can then read new text in the same voice. With streaming, your app can play the first words while the model generates the rest.
 
-[Incremental V5 streaming](doc/v5_streaming.md) is available with `--v5-fast <directory> --stream`. In paired CPU tests, mean time to first audio fell from 828 to 271 ms on M4 Pro and from 2,615 to 1,131 ms on S25 Ultra. Aggregate RTF changed from 0.285 to 0.324 on Mac and from 0.892 to 0.898 on S25. See the [Rust CLI](doc/v5_rust.md#run-on-mac) and [harder Mac examples](doc/v5_comparison.md#harder-mac-examples).
+This project includes ONNX export tools, a Rust library and a command-line demo. The library uses ONNX Runtime on x86-64 and arm64 CPUs.
 
-Given a reference WAV, its exact transcript, and text to read, V2Pro
-generates 32 kHz mono audio in the reference voice. Rust apps can receive PCM
-in chunks or as a complete utterance. The CLI example writes a WAV file using
-the same models.
+[Hear the reference voice](doc/audio/bailu-09.wav) · [Listen in four languages](#audio-samples) · [Compare models](#cpu-benchmarks) · [Android](#build-and-run-on-android) · [Rust API](#rust-api)
 
-## Audio samples
+## Which model should I use?
 
-All four samples use the project's Bailu reference recording and the v2Pro
-`quality` bundle in streaming mode. The Cantonese sample uses `--lang yue`.
-Use the recording and transcript together to try the quick start below.
-[Bailu reference WAV](doc/audio/bailu-09.wav) · [Exact transcript](doc/audio/bailu-09.txt)
+| Model | Best for | Setup | Same passage |
+|---|---|---|---|
+| [V2Pro Quality](#quick-start) · 32 kHz | First-time setup and desktop use | Download one bundle | [Listen](doc/audio/v5/rain-quality.wav) |
+| [V2Pro Mobile](#quick-start) · 32 kHz | Low-latency conversation | Download the smaller bundle | [Listen](doc/audio/v5/rain-mobile.wav) |
+| [V5 Turbo Quality](#v5-turbo) · 48 kHz | Narration and streaming | Reuse V2Pro Quality and export the V5 audio models | [Standard](doc/audio/v5/rain-fast.wav) · [Incremental](doc/audio/v5/rain-stream.wav) |
+
+## V2Pro
+
+### Quick start
+
+This example generates `v2pro.wav` using the bundled [recording](doc/audio/bailu-09.wav) and [transcript](doc/audio/bailu-09.txt). Run both blocks in the same shell from the repository root. On macOS, install stable Rust, CMake, Xcode Command Line Tools and `uvx`.
+
+**1. Download a model bundle.** Leave `PRESET=quality` for the default model or change it to `PRESET=mobile` for the smaller bundle.
+
+```bash
+PRESET=quality
+MODEL_ROOT="$PWD/models/gpt-sovits"
+MODEL_DIR="$MODEL_ROOT/V2Pro-$PRESET"
+uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
+  --include "V2Pro-$PRESET/**" --local-dir "$MODEL_ROOT"
+```
+
+**2. Generate speech.** The demo saves the completed recording in the current directory.
+
+```bash
+cargo run --release --example gpt_sovits_demo -- \
+  --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 \
+  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v2pro.wav
+```
+
+To use your own voice, point `--ref-audio` to a 3–10 second mono PCM16 WAV and put the words spoken in that recording in `--ref-text`. The new sentence goes in `--text`.
+
+Keep the [downloaded bundle](https://huggingface.co/mikv39/gpt-sovits-onnx-custom) together, including its shared `.data` files. For whole-utterance synthesis, see the [setup for `vits_non_streaming.onnx`](https://huggingface.co/mikv39/gpt-sovits-onnx-custom#run).
+
+[Run V2Pro Mobile on Android](#run-the-cli-on-a-device) · [Export V2Pro weights](scripts/README.md#v2pro) · [V2Pro Rust API](#v2pro-api)
+
+### Audio samples
+
+All four samples use the project's Bailu reference recording and the V2Pro
+Quality bundle in streaming mode. The Cantonese sample uses `--lang yue`.
 
 | Language | Text | Audio |
 | --- | --- | --- |
@@ -31,32 +61,72 @@ Use the recording and transcript together to try the quick start below.
 | English | After the rain stopped, we walked slowly along the river. The lighthouse cast its light across the quiet water. | [Listen to WAV](doc/audio/english.wav) |
 | Japanese | 雨がやんだあと、私たちは川沿いをゆっくり歩きました。灯台の光が、静かな水面に映っていました。 | [Listen to WAV](doc/audio/japanese.wav) |
 
-## How it speeds up inference
+<details>
+<summary>How V2Pro streams speech on a CPU</summary>
 
-- **ONNX graphs designed for CPU inference.** Separate graphs handle the first
-  T2S step and subsequent tokens. They expose the KV cache so the decoder can
-  reuse its buffers. The export tools offer per-model quantization for BERT,
-  G2PW, and T2S, and apply CPU graph fusions at export time. The `mobile`
-  profile can use INT4 weights for the per-token projections.
-  [Export and quantization settings (Chinese)](scripts/README.md#android-cpu-低延迟导出)
-- **Incremental CPU streaming.** The [incremental export](scripts/README.md#增量流式推理)
-  simplifies GPT prefill and shares FP32 weights between the two decoders in Quality.
-  Both presets prepare text and speaker features once per sentence alongside GPT decoding.
-  The Rust loader detects the new VITS inputs automatically.
-  [M4 Pro results and verification](doc/t2s_cpu.md#current-presets-on-mac-m4-pro-and-galaxy-s25-ultra)
-- **Reusable reference features.** A separate VITS graph extracts reference
-  conditioning. Utterances in the same voice can share the conditioning
-  vector and semantic prompt. Hosts can save and restore these features across
-  model instances.
-- **Concurrent decoding and waveform generation within a sentence.** The
-  streaming VITS graph takes a frame offset and renders the current chunk and
-  the context needed to join it to adjacent chunks while T2S continues decoding.
-  Adaptive streaming uses recent synthesis times and estimated playback headroom
-  to choose the next chunk size.
+- **Start playback sooner.** GPT generates speech tokens while VITS converts earlier tokens into audio. The runtime adjusts the next chunk size based on how much audio remains in the playback buffer.
+- **Reuse previous work.** GPT keeps its attention cache across tokens. Both presets compute text and speaker features once per sentence. An app can also save reference features for the next request in the same voice.
+- **Reduce memory use.** Quality shares FP32 weights between GPT’s two decoding stages. Mobile can use INT4 weights for the per-token projections.
+
+[Export settings](scripts/README.md#android-cpu-低延迟导出) · [Incremental inference](scripts/README.md#增量流式推理) · [CPU measurements](doc/t2s_cpu.md#current-presets-on-mac-m4-pro-and-galaxy-s25-ultra)
+
+</details>
+
+## V5 Turbo
+
+V5 Turbo reuses V2Pro Quality to process text and generate speech tokens. Its own diffusion transformer and vocoder turn those tokens into 48 kHz audio. If you already have V2Pro Quality, the five additional files take **415 MiB**.
+
+### Run V5 Turbo
+
+1. Point `--model-path` at `V2Pro-quality/`. Use the [V2Pro download command](#quick-start) with `PRESET=quality` if needed.
+2. [Export the V5 acoustic models](doc/v5_turbo.md#reproduce) and pass the resulting `V5Turbo-quality/` directory to `--v5-fast`.
+3. Run the example from the repository root to create `v5.wav`.
+
+```bash
+MODEL_DIR="$PWD/models/gpt-sovits/V2Pro-quality"
+V5_DIR="$PWD/models/gpt-sovits/V5Turbo-quality"
+cargo run --release --example gpt_sovits_demo -- \
+  --model-path "$MODEL_DIR" --v5-fast "$V5_DIR" \
+  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --seed 42 --temperature 0.6 \
+  --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v5.wav
+```
+
+### Choose a playback mode
+
+Both modes use the same **Quality** files. The flag `--v5-fast` selects the two-step sampler.
+
+| Mode | CLI | First audio callback | Mac sample |
+|---|---|---|---|
+| Standard | Use the command above | Once GPT finishes the current text segment | [Listen](doc/audio/v5/mac-1.wav) |
+| Incremental | Add `--stream` | As soon as the first block is ready, even mid-sentence | [Listen](doc/audio/v5/stream-mac-original-1.wav) |
+
+For long sentences, incremental mode can start much sooner. It uses one second of acoustic reference by default. Standard mode uses up to 2.4 seconds and scored higher on [voice similarity](doc/v5_streaming.md#listening-and-quality) in our tests.
+
+[Run V5 on Android](doc/v5_rust.md#run-on-android) · [V5 Rust API](#v5-turbo-api) · [Shared files and model-specific reference data](doc/v5_rust.md#runtime-integration)
 
 ## CPU benchmarks
 
-On December 18, 2026, both devices used the same incremental v2Pro bundles and
+**V2Pro Mobile returned the first audio in 141 ms on the Mac M4 Pro and 304 ms on the Galaxy S25 Ultra.** Each device ran the same 14 Mandarin prompts twice per configuration after warm-up.
+
+| Model | Mac TTFA | Mac RTF | S25 TTFA | S25 RTF |
+|---|---:|---:|---:|---:|
+| V2Pro Quality | 163 ms | 0.151 | 600 ms | 0.542 |
+| V2Pro Mobile | 141 ms | 0.111 | 304 ms | 0.288 |
+| V5 Turbo Quality · standard | 828 ms | 0.285 | 2,615 ms | 0.892 |
+| V5 Turbo Quality · incremental | 271 ms | 0.324 | 1,131 ms | 0.898 |
+
+- **Time to first audio (TTFA)** measures the average delay from text submission to the first audio callback. A breath or pause can come before the first word.
+- **Real-time factor (RTF)** divides total synthesis time by total audio duration. An RTF of 0.3 means three seconds of processing for ten seconds of speech.
+
+On the S25, one of 28 incremental V5 requests had simulated playback gaps totaling 110 ms. The [full comparison](doc/v5_comparison.md) covers memory use, pronunciation and voice similarity. The listening samples at the top come from a separate [Mac test with nine harder prompts](doc/v5_comparison.md#harder-mac-examples).
+
+<details>
+<summary>V2Pro only · 25-prompt performance and phone audio checks</summary>
+
+This separate run uses different prompts and includes added pauses in the audio duration.
+
+On December 18, 2026, both devices used the same incremental V2Pro bundles and
 Bailu 09 reference. Each preset ran the same 25 Mandarin prompts twice after
 warm-up, starting with 8 semantic tokens. Quality is the default preset.
 
@@ -93,48 +163,19 @@ samples, “坐一会儿” sounds like “坐一块”.
 
 [Full report](doc/perf_record.md) · [Per-request timings](doc/benchmarks/streaming.csv) · [Transcripts and audio metrics](doc/benchmarks/s25-audio.csv)
 
+</details>
+
 ## Supported features
 
 | Feature | Support |
 | --- | --- |
-| Models | Whole-utterance synthesis with v2, v2Pro, and v2ProPlus. Within-sentence streaming with v2Pro has been tested on macOS and Android CPUs. |
+| Models | V2Pro and V5 Turbo support CPU streaming on macOS and Android. The VITS runtime also supports whole-utterance synthesis with v2 and V2ProPlus. |
 | Languages | Mandarin, English, Japanese, and automatic mixed-language reading. For Cantonese, use `--lang yue` in the CLI or `LangId::AutoYue` in Rust. |
 | Output | Chunked or whole-utterance PCM through the Rust API. The CLI writes WAV files. |
 | Platforms | x86-64 and arm64 CPUs. The Android example targets `arm64-v8a`. |
-| Reference voices | Change the reference WAV and transcript at runtime. Pro models use `sv.onnx` to extract speaker features. |
+| Reference voices | Change the reference WAV and transcript at runtime. V2Pro uses `sv.onnx` for speaker features. V5 uses `reference_audio.onnx`. |
 
-## Quick start
-
-The default **Quality** preset uses incremental GPT and SoVITS with Mobile INT8
-BERT and G2PW. Download the [ready-to-use bundle](https://huggingface.co/mikv39/gpt-sovits-onnx-custom)
-from the project root. The macOS example uses stable Rust, CMake, Xcode Command Line Tools and `uvx`.
-
-```bash
-MODEL_ROOT="$PWD/models/gpt-sovits"
-uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
-  --include 'V2Pro-quality/**' --local-dir "$MODEL_ROOT"
-MODEL_DIR="$MODEL_ROOT/V2Pro-quality"
-```
-
-The demo automatically streams with the default Quality bundle. For your
-own voice, use a mono PCM16 WAV, ideally 3–10 seconds long, and pass its exact
-transcript to `--ref-text`.
-
-```bash
-cargo run --release --example gpt_sovits_demo -- \
-  --block-tokens 8 --seed 42 \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
-  --text 'After the rain stopped, we walked slowly along the river. The lighthouse cast its light across the quiet water.' \
-  --output speech.wav
-```
-
-- **Generate a complete utterance** using `vits_non_streaming.onnx` from the same bundle.
-  [Whole-utterance setup](https://huggingface.co/mikv39/gpt-sovits-onnx-custom#run)
-- **Use another bundle** with `--model-path /path/to/bundle`. Keep the complete directory, including the shared `.data` files.
-- **Run on Android** with the [demo app or CLI](#build-and-run-on-android).
-- **Export your own weights or quantized models** with the [export guide (Chinese)](scripts/README.md#从权重导出).
-
-## English and Chinese in the same sentence
+### English and Chinese in the same sentence
 
 Use the default `--lang auto` for text such as `请用OpenAI的API测试GPT-4。`
 Capitalization guides pronunciation. The engine spells out `AI`, `IT`, and
@@ -170,7 +211,7 @@ Numeric codes follow the local language. Alphanumeric codes and web
 addresses use English. Each group in a spaced or hyphenated code gets
 a short pause. A continuous 15-digit IMEI is read in five groups of three.
 
-## Reading math aloud
+### Reading math aloud
 
 Put a few words in the desired language next to a plain-text expression.
 For example, `请计算 12 ÷ 3 = 4。Now 2^3 = 8.` reads the first equation in
@@ -187,12 +228,12 @@ to Mandarin. Latin variables favor English when there is no surrounding text.
 Use `÷` or a spaced slash for explicit division. Both `x^2` and `x²`
 express a power. In ordinary text such as `你好^世界`, the caret marks a pause.
 
-## Japanese and mixed-language input
+### Japanese and mixed-language input
 
-Install the NAIST-JDic dictionary into the selected model directory before
+Install the NAIST-JDic dictionary in the frontend directory (`MODEL_DIR`) before
 synthesizing Japanese. The script downloads and verifies a pinned release,
 then extracts it into `g2p_ja/`. The Rust runtime loads it when needed.
-Streaming and whole-utterance synthesis use the same dictionary.
+For V5, set `MODEL_DIR` to the V2Pro Quality directory and replace `--block-tokens 8` in this V2Pro example with `--v5-fast "$V5_DIR"`.
 
 ```bash
 ./scripts/prepare_japanese_dictionary.sh "$MODEL_DIR"
@@ -219,13 +260,15 @@ which defaults to `auto`. In Rust, use `LangId::Auto` or `LangId::Japanese`.
 
 ## Build and run on Android
 
+### V2Pro Mobile
+
 The [Android TTS Demo](https://github.com/bailu-dev/gpt-sovits-android-tts/blob/main/README.en.md) is a
-Kotlin and Compose Material 3 app for the v2Pro Mobile bundle. Enter text,
+Kotlin and Compose Material 3 app for the V2Pro Mobile bundle. Enter text,
 switch reference voices, compare streaming and whole-utterance inference times,
 or set it as the Android system TTS engine. Its README covers building the APK
 and installing the models.
 
-### Run the CLI on a device
+#### Run the CLI on a device
 
 You need stable Rust, CMake, native build tools, the Android NDK, `curl`, `unzip`,
 and `adb`. The build host can be macOS or x86-64 Linux. The target is
@@ -245,15 +288,15 @@ export ANDROID_NDK_ROOT=/path/to/android-ndk
 ./build_for_android.sh
 
 adb devices
-DEVICE_DIR=$(adb shell mktemp -d /data/local/tmp/gpt-sovits.XXXXXX)
+DEVICE_DIR=$(adb shell 'mktemp -d /data/local/tmp/gpt-sovits.XXXXXX' | tr -d '\r')
 adb push target/android/gpt_sovits_demo "$DEVICE_DIR/gpt_sovits_demo"
 adb push target/android/lib "$DEVICE_DIR/lib"
 adb push "$MODEL_DIR" "$DEVICE_DIR/models"
-adb push /path/to/voice.wav "$DEVICE_DIR/ref.wav"
+adb push doc/audio/bailu-09.wav "$DEVICE_DIR/ref.wav"
 adb shell "chmod 700 '$DEVICE_DIR/gpt_sovits_demo'"
 adb shell "LD_LIBRARY_PATH='$DEVICE_DIR/lib' '$DEVICE_DIR/gpt_sovits_demo' \
   --ort-library '$DEVICE_DIR/lib/libonnxruntime.so' --model-path '$DEVICE_DIR/models' \
-  --ref-audio '$DEVICE_DIR/ref.wav' --ref-text '<exact reference transcript>' \
+  --ref-audio '$DEVICE_DIR/ref.wav' --ref-text '$(cat doc/audio/bailu-09.txt)' \
   --stream --text 'This speech was generated on an Android device.' --output '$DEVICE_DIR/speech.wav'"
 adb pull "$DEVICE_DIR/speech.wav" target/android/speech.wav
 ```
@@ -264,7 +307,13 @@ The build script provides the CLI, the full ONNX Runtime 1.30.0 library,
 `--archive-dir` to reuse downloaded archives.
 [Android app integration (Chinese)](scripts/README.md#android-app-接入)
 
+### V5 Turbo on Android
+
+Follow the [V5 device guide](doc/v5_rust.md#run-on-android) to copy the shared Quality frontend and the five V5 graphs. The native CLI uses `--model-path` and `--v5-fast` just as it does on the desktop. Add `--stream` for incremental output.
+
 ## Rust API
+
+### V2Pro API
 
 Open a model bundle with `TTSModel::from_bundle` and prepare the reference
 audio with `process_reference_sync`. Load the bundle's sampling settings
@@ -293,6 +342,18 @@ the next stage. The PCM callback or a cancellation check can end synthesis.
 [Whole-utterance JNI example](examples/gpt_sovits_demo_jni.rs) ·
 [Model validation (Chinese)](scripts/README.md#流式-vits-导出) ·
 [Qualcomm QNN (Chinese)](scripts/README.md#qualcomm-qnn-pipeline)
+
+### V5 Turbo API
+
+Open the two directories with `TTSModel::from_v5_fast(frontend, acoustic)`, then prepare the reference with `process_reference_sync`. Keep a separate reference cache for each model family.
+
+| Desired output | Method |
+|---|---|
+| Complete 48 kHz waveform | `synthesize_sync` |
+| Callbacks after GPT finishes each text segment | `synthesize_v5_chunks_sync` |
+| Early callbacks during GPT decoding | `synthesize_v5_stream_sync` with `V5StreamOptions::default()` |
+
+[Working example](examples/v5_bench.rs) · [Streaming options](doc/v5_streaming.md#implementation)
 
 ## License
 

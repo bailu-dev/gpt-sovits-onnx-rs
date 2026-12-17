@@ -1,12 +1,10 @@
 # V5 Turbo Quality export and Mac CPU experiments · 18 December 2026
 
-**Quality is the default V5 Turbo export.** It combines the V2Pro Quality frontend and GPT with five V5 acoustic graphs and the two-step Fast sampler. Both [standard](v5_rust.md) and [incremental](v5_streaming.md) Rust inference use this preset. See the [matched V2Pro comparison](v5_comparison.md) for Mac and S25 measurements and listening samples.
+[Export V5 Turbo Quality](#reproduce) to add 48 kHz synthesis to an existing V2Pro Quality installation. The exporter prepares five acoustic graphs for the Rust runtime. [Standard](v5_rust.md) and [incremental](v5_streaming.md) playback share those files.
 
-[Jump to export and verification](#reproduce)
+The experiments below explain how we chose the two-step Fast sampler. On an M4 Pro, it reduced aggregate RTF from 0.605 to 0.291 on four Mandarin prompts. This test used the Rust frontend and GPT with a Python sampling loop on ONNX Runtime CPU.
 
-**Fast reached 0.291 aggregate RTF on an M4 Pro CPU** with two diffusion steps, 2.4 seconds of acoustic context and a partially quantized vocoder. The previous INT8 diffusion profile measured 0.605 in the same run.
-
-This experiment uses the existing Rust text and GPT path, a Python sampler and ONNX Runtime CPU for the V5 acoustic models. V2Pro Quality and Mobile use their existing SoVITS decoders. The Python results below cover warm, full-utterance synthesis.
+For end-to-end Rust timings on Mac and Android, see the [V2Pro and V5 comparison](v5_comparison.md).
 
 ## Portable CPU profiles
 
@@ -118,7 +116,11 @@ With default conditioning, Qwen3-ASR-0.6B Q8_0 produced identical FP32 and INT8 
 
 ## Reproduce
 
-Use the project export environment with the V5 upstream revision below, Python 3.10, PyTorch 2.12.1, ONNX 1.22.0 and ONNX Runtime 1.23.2. The test machine ran macOS 27.3 with an M4 Pro (10 performance and 4 efficiency cores) and 64 GB of memory. Start in the repository root. The first command selects the upstream revision for a fresh checkout. The Python path below also loads the upstream GPT-SoVITS modules.
+Start in the repository root on macOS with Git, Rust, CMake, FFmpeg and `uv`. Steps 1–3 prepare the V5 Turbo Quality files. Step 4 checks them against the upstream implementation.
+
+### 1. Prepare the V5 source and checkpoints
+
+This uses the V5 upstream revision and its two acoustic checkpoints. The tested environment used Python 3.10, PyTorch 2.12.1, ONNX 1.22.0 and ONNX Runtime 1.23.2 on an M4 Pro with 64 GB of memory running macOS 27.3.
 
 ```bash
 ./scripts/export/01_clone.sh --upstream-ref 6d51ffceafbf240145619af4c92408a6e54b7924
@@ -127,20 +129,46 @@ uvx --from huggingface_hub hf download lj1995/GPT-SoVITS \
   --revision 8f8857563c040d542de108a2c18b0425abd6c9c5 \
   --include 'gsv-v5-pretrained/s2Gv5turbo.pth' 'gsv-v5-pretrained/vocoder.pth' \
   --local-dir gpt-sovits-upstream/GPT_SoVITS/pretrained_models
+```
+
+### 2. Reuse the V2Pro Quality frontend
+
+If you already have `models/gpt-sovits/V2Pro-quality/`, continue to step 3. Otherwise, download the bundle used by the Rust demo and tests.
+
+```bash
 uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
   --revision d621b72302baff6869b2b90696f663e63d199d96 \
   --include 'V2Pro-quality/**' --local-dir models/gpt-sovits
+```
 
+### 3. Export V5 Turbo Quality
+
+```bash
 export PYTHONPATH="$PWD:$PWD/gpt-sovits-upstream:$PWD/gpt-sovits-upstream/GPT_SoVITS:$PWD/scripts"
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
 PYTHON=gpt-sovits-upstream/.venv/bin/python
 "$PYTHON" scripts/export_v5_turbo.py
+```
+
+The default export includes the INT8 diffusion transformer and the mixed-precision vocoder. You can now [run the Rust demo](v5_rust.md#run-on-mac) using the two model directories.
+
+| Directory | Contents | Used by |
+|---|---|---|
+| `models/gpt-sovits/V2Pro-quality/` | Shared frontend and GPT | Rust `--model-path` |
+| `models/gpt-sovits/V5Turbo-quality/` | Five [acoustic graphs](v5_rust.md#runtime-integration), 415.06 MiB | Rust `--v5-fast` |
+| `target/v5-turbo/graphs/` | All eight graphs, including FP32 | Python benchmark and verification |
+
+### 4. Verify the export
+
+Run these optional checks in the same shell as step 3.
+
+```bash
 cargo build --release --example v5_inputs --example v5_bench --example gpt_sovits_demo
 cargo test --release --lib v5::tests::runtime_roundtrip -- --ignored
 "$PYTHON" scripts/benchmark_v5_turbo.py --verify --profiles dit dit_int8 fast --runs 1
 ```
 
-The default export always builds the INT8 DiT and mixed-precision vocoder. For deployment, point `--v5-fast` at `models/gpt-sovits/V5Turbo-quality/` and `--model-path` at `models/gpt-sovits/V2Pro-quality/`. The five deployment files are `reference_audio.onnx`, `features.onnx`, `condition.onnx`, `dit_int8.onnx` and `vocoder_int8.onnx`. The full eight-graph directory under `target/v5-turbo/graphs/` supplies the Python benchmark and FP32 comparison. Set `--quality-dir` and `--output` to override the respective directories. For custom locations, set `V5_ACOUSTIC` and `V5_FRONTEND` for the Rust test and pass `--model` and `--bundle` to the Python benchmark.
+For custom directories, the exporter accepts `--quality-dir` for the five deployment graphs and `--output` for the complete validation set. Set `V5_ACOUSTIC` and `V5_FRONTEND` for the Rust test. The Python benchmark uses `--model` for the validation set and `--bundle` for V2Pro Quality.
 
 The verification run compares FP32 ONNX with upstream PyTorch on four prompts and also synthesizes both quantized profiles. The latest check measured maximum mel absolute error of 7.19e-6 or less and waveform RMS error of 4.73e-6 or less. The Rust test checks cached references, cancellation, stream lengths and deterministic replay.
 

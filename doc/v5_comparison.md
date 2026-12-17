@@ -1,8 +1,10 @@
 # V5 Turbo Quality and V2Pro on CPU
 
-**V2Pro Mobile delivered the earliest audio on both devices.** On the S25 Ultra it started in 304 ms on average and used 211 MiB less peak RAM than incremental V5. Standard V5 led the speaker similarity check on the harder Mac prompts. The small differences in transcription scores depend on the text and recognizer.
+**For live conversation, V2Pro Mobile delivered the first audio fastest on both devices.** On the Galaxy S25 Ultra it averaged 304 ms and used 211 MiB less peak memory than incremental V5.
 
-**Quality** is the current V5 Turbo export. The five graphs in `V5Turbo-quality/` use the [Fast two-step sampler](v5_turbo.md#reproduce) and share the `V2Pro-quality/` frontend and GPT. Both V5 playback modes use these same weights. Standard waits for all semantic tokens in each segment. [Incremental](v5_streaming.md) starts rendering during GPT decoding and shortens the acoustic prompt from 240 to 100 frames. The CLI selects V5 with `--v5-fast <directory>` and enables incremental playback with `--stream`.
+For 48 kHz narration, [listen to both V5 modes](#harder-mac-examples). Standard V5 scored highest on voice similarity in the nine harder Mac examples. Incremental V5 started sooner, especially on long sentences. The small differences in transcription scores depend on the text and recognizer.
+
+Both V5 modes use the [same Quality export](v5_turbo.md#reproduce) and the V2Pro Quality frontend and GPT. Standard mode waits for GPT to finish the current text segment. [Incremental mode](v5_streaming.md) starts generating audio during GPT decoding and uses up to one second of the reference for acoustic conditioning, down from 2.4 seconds.
 
 ## Matched Mac and S25 runs
 
