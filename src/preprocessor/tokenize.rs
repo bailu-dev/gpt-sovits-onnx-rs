@@ -9,6 +9,8 @@ pub(crate) static TOKEN_REGEX: Lazy<Regex> = Lazy::new(|| {
         [\p{Han}]+ |              # Han characters
         [\p{Hiragana}\p{Katakana}ーｰ\u{3099}\u{309A}\u{FF9E}\u{FF9F}]+ |
         [0-9]+(?:st|nd|rd|th)(?-u:\b) | # English ordinal
+        # A version belongs to its Latin label even before a Mandarin counter.
+        [vV][0-9]+(?:\.[0-9]+)+ | [a-zA-Z]+[0-9]+(?:\.[0-9]+){2,} |
         [KMGT]B/s |
         [a-zA-Z]+(?:['-][a-zA-Z]+)* | # English words with optional apostrophes/hyphens
         \$?[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%? | # Numbers, decimals and percentages

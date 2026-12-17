@@ -9,7 +9,7 @@ use crate::preprocessor::{
     lang::{Lang, LangId},
     lang_segment::{LangSpan, is_han},
     phoneme_finalize::{english::finalize_english, finalize_span_zh, phones_to_ids},
-    text_normalize::text_normalize_zh,
+    text_normalize::text_normalize_zh_with_jieba,
     zh::{ZhMode, ZhSentence, g2pw::G2PW},
 };
 use jieba_rs::Jieba;
@@ -40,7 +40,7 @@ pub fn g2p_spans(
         .all(|span| span.lang == Lang::En || !span.text.chars().any(char::is_alphanumeric));
     for (i, span) in spans.iter().enumerate() {
         let normalized = match span.lang {
-            Lang::Zh => text_normalize_zh(&span.text),
+            Lang::Zh => text_normalize_zh_with_jieba(&span.text, deps.jieba),
             Lang::En => text_normalize_en(&span.text),
             Lang::Ja => ja::normalize(&span.text),
         };

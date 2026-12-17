@@ -132,9 +132,6 @@ fn internal_period(chars: &[char], index: usize, following: &[char]) -> bool {
         && chars[index - 2] == '.'
         && chars[index - 3].is_ascii_alphabetic();
     if dotted {
-        if previous.is_ascii_uppercase() && super::lang_segment::is_han(next) {
-            return true;
-        }
         if chars.get(index + 1).is_some_and(char::is_ascii_alphabetic) || next.is_ascii_lowercase()
         {
             return true;
@@ -429,8 +426,7 @@ pub(crate) fn pre_seg_text(text: &str, jieba: &Jieba) -> Vec<SpeechChunk> {
             };
             previous.pause_after = previous.pause_after.max(line_break);
         }
-        let expanded = super::identifiers::expand(line);
-        let expanded = super::math::expand(&expanded);
+        let expanded = super::text_normalize::prepare_for_speech(line);
         let expanded_line = expanded != line;
         for sentence in split_sentence_chunks(&expanded) {
             let mut parts = bounded_chunks(&sentence.text, jieba, expanded_line)
@@ -454,8 +450,7 @@ pub(crate) fn pre_seg_text(text: &str, jieba: &Jieba) -> Vec<SpeechChunk> {
                 if chunks.is_empty()
                     // A synthetic leading dot would turn 5G into .5G.
                     && !chunk.starts_with(decimal_digit)
-                    && super::en::normalize::expand_initials(&chunk)
-                        .chars()
+                    && chunk.chars()
                         .take_while(|c| !SPLITS.contains(c) && !matches!(c, '￥' | '^'))
                         .count()
                         < 4

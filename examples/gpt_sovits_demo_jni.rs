@@ -9,16 +9,17 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jfloatArray, jlong};
 
 use jni::JNIEnv;
-use log::LevelFilter;
 
 const JNI_TRUE: jboolean = 1;
 
 const JNI_FALSE: jboolean = 0;
 
-use android_logger::Config;
-
 fn init_logging() {
+    #[cfg(target_os = "android")]
     {
+        use android_logger::Config;
+        use log::LevelFilter;
+
         android_logger::init_once(
             Config::default()
                 .with_max_level(LevelFilter::Debug) // Set desired log level

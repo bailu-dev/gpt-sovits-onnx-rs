@@ -124,7 +124,7 @@ impl TextProcessor {
     ) -> Result<(String, Vec<i64>, Array2<f32>)> {
         self.preload_japanese(text, lang_id)?;
         self.get_phone_and_bert_for_line(
-            &math::expand(&identifiers::expand(text)),
+            &text_normalize::prepare_for_speech(text),
             lang_id,
             Lang::Zh,
         )

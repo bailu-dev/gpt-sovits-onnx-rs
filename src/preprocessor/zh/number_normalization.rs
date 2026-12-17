@@ -1,4 +1,5 @@
 // Ordered Mandarin numeric verbalization following GPT-SoVITS TextNormalizer.
+use jieba_rs::Jieba;
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};
 
@@ -66,9 +67,7 @@ static VERSION: Lazy<Regex> = Lazy::new(|| regex(r"[0-9]+(?:\.[0-9]+){2,}"));
 static RANGE: Lazy<Regex> = Lazy::new(|| regex(&format!(r"({NUMBER})~({NUMBER})")));
 static DECIMAL: Lazy<Regex> = Lazy::new(|| regex(r"-?[0-9]*\.[0-9]+"));
 static NEGATIVE: Lazy<Regex> = Lazy::new(|| regex(r"-[0-9]+"));
-static QUANTITY: Lazy<Regex> =
-    Lazy::new(|| regex(&format!(r"([0-9]+)([多余几+]?)({QUANTIFIERS})")));
-static INTEGER: Lazy<Regex> = Lazy::new(|| regex(r"[0-9]+"));
+static INTEGER: Lazy<Regex> = Lazy::new(|| regex(r"([0-9]+)\+?"));
 static MATH_OPERATOR: Lazy<Regex> = Lazy::new(|| regex(r"[+×÷=]"));
 
 fn measure_pattern() -> String {
@@ -83,9 +82,30 @@ pub(in crate::preprocessor) fn is_numeric_unit(text: &str) -> bool {
     matches!(text, "°C" | "℃") || MEASURES.iter().any(|(unit, _)| *unit == text)
 }
 
-pub(in crate::preprocessor) fn starts_with_quantifier(text: &str) -> bool {
+/// Share the counter decision between language routing and number expansion.
+/// The explicit units include ambiguous words like 本. Jieba also identifies
+/// classifiers such as 份, 册 and 集 when considered on their own.
+pub(in crate::preprocessor) fn quantity_unit<'a>(
+    suffix: &'a str,
+    jieba: &Jieba,
+) -> Option<&'a str> {
     static PREFIX: Lazy<Regex> = Lazy::new(|| regex(&format!("^{QUANTIFIERS}")));
-    PREFIX.is_match(text)
+    let suffix = suffix
+        .strip_prefix(['多', '余', '几', '+'])
+        .unwrap_or(suffix);
+    if let Some(unit) = PREFIX.find(suffix) {
+        return Some(unit.as_str());
+    }
+    let first = suffix.chars().next()?;
+    if !super::super::lang_segment::is_han(first) {
+        return None;
+    }
+    let unit = &suffix[..first.len_utf8()];
+    jieba
+        .tag(unit, false)
+        .first()
+        .is_some_and(|t| t.tag == "q")
+        .then_some(unit)
 }
 
 pub(in crate::preprocessor) fn spoken_symbol(c: char) -> Option<&'static str> {
@@ -128,7 +148,7 @@ pub(in crate::preprocessor) fn spoken_symbol(c: char) -> Option<&'static str> {
     })
 }
 
-pub(in crate::preprocessor) fn normalize_numbers(text: &str) -> String {
+pub(in crate::preprocessor) fn normalize_numbers(text: &str, jieba: &Jieba) -> String {
     let text = DOLLAR.replace_all(text, |c: &Captures<'_>| {
         format!("{}美元", number_text(&c[1]))
     });
@@ -210,22 +230,23 @@ pub(in crate::preprocessor) fn normalize_numbers(text: &str) -> String {
     let text = DECIMAL.replace_all(&text, |c: &Captures<'_>| number_text(&c[0]));
     let text = NEGATIVE.replace_all(&text, |c: &Captures<'_>| number_text(&c[0]));
     let text = ORDINAL.replace_all(&text, |c: &Captures<'_>| format!("第{}", expand_zh(&c[1])));
-    let text = QUANTITY.replace_all(&text, |c: &Captures<'_>| {
-        let amount = expand_zh(&c[1]);
-        let amount = if amount == "二" && !matches!(&c[3], "年" | "月" | "日" | "号") {
-            "两"
-        } else {
-            &amount
-        };
-        let extra = if &c[2] == "+" { "多" } else { &c[2] };
-        format!("{amount}{extra}{}", &c[3])
-    });
     let text = INTEGER.replace_all(&text, |c: &Captures<'_>| {
-        if c[0].len() >= 3 {
-            digits(&c[0], true)
+        let number = c.get(1).unwrap();
+        let suffix = &text[number.end()..];
+        let unit = quantity_unit(suffix, jieba);
+        let mut spoken = if unit.is_none() && number.len() >= 3 {
+            digits(number.as_str(), true)
+        } else if number.as_str() == "2"
+            && unit.is_some_and(|u| !matches!(u, "年" | "月" | "日" | "号"))
+        {
+            "两".to_owned()
         } else {
-            expand_zh(&c[0])
+            expand_zh(number.as_str())
+        };
+        if c[0].ends_with('+') {
+            spoken.push(if unit.is_some() { '多' } else { '+' });
         }
+        spoken
     });
     MATH_OPERATOR
         .replace_all(&text, |c: &Captures<'_>| match &c[0] {

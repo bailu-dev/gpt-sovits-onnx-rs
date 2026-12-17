@@ -75,7 +75,14 @@ pub(crate) fn expand_initials(text: &str) -> Cow<'_, str> {
         let mut letters = m.as_str().trim_end_matches('.').replace('.', " ");
         if m.as_str().ends_with('.') {
             let rest = &text[m.end()..];
-            if rest.trim().is_empty() {
+            // A final dot can double as a sentence ending. Keep it before
+            // a new capitalized sentence and at the end of the utterance.
+            if rest.trim().is_empty()
+                || rest.starts_with(char::is_whitespace)
+                    && rest
+                        .trim_start()
+                        .starts_with(|c: char| c.is_ascii_uppercase())
+            {
                 letters.push('.');
             } else if rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
                 letters.push(' ');

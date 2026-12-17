@@ -6,9 +6,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 
 use super::tokenize::{HAN_ONLY, TOKEN_REGEX};
-use super::zh::number_normalization::{
-    is_numeric_unit, number_text, spoken_symbol, starts_with_quantifier,
-};
+use super::zh::number_normalization::{is_numeric_unit, number_text, quantity_unit, spoken_symbol};
 
 #[derive(Debug, Clone)]
 pub struct LangSpan {
@@ -76,21 +74,16 @@ pub fn get_spans(text: &str, jieba: &Jieba, default: Lang, force_ja: bool) -> Ve
     if mixed {
         for part in clauses(text) {
             let japanese = contains_kana(part) && !CHINESE_CUES.is_match(part);
-            tokenize_raw(part, jieba, japanese, &mut raw);
+            tokenize_raw(part, japanese, &mut raw);
         }
     } else {
-        tokenize_raw(text, jieba, default == Lang::Ja, &mut raw);
+        tokenize_raw(text, default == Lang::Ja, &mut raw);
     }
-    let resolved = assign_digit_lang_v2(raw, if mixed { Lang::Zh } else { default });
+    let resolved = assign_digit_lang_v2(raw, jieba, if mixed { Lang::Zh } else { default });
     merge_adjacent(resolved)
 }
 
-fn tokenize_raw(
-    text: &str,
-    jieba: &Jieba,
-    japanese_line: bool,
-    spans: &mut Vec<(RawLang, String)>,
-) {
+fn tokenize_raw(text: &str, japanese_line: bool, spans: &mut Vec<(RawLang, String)>) {
     let has_mandarin = !japanese_line && text.chars().any(is_han);
     for m in TOKEN_REGEX.find_iter(text) {
         let token = m.as_str();
@@ -111,12 +104,7 @@ fn tokenize_raw(
         {
             push_raw(spans, RawLang::Ja, token);
         } else if HAN_ONLY.is_match(token) {
-            for word in jieba.cut(token, true) {
-                if word.trim().is_empty() {
-                    continue;
-                }
-                push_raw(spans, RawLang::Zh, word);
-            }
+            push_raw(spans, RawLang::Zh, token);
         } else if DIGIT_ONLY.is_match(token) {
             push_raw(spans, RawLang::Digit, token);
         } else if has_mandarin && attach_measure(spans, token, &text[m.end()..]) {
@@ -193,6 +181,7 @@ fn push_raw(spans: &mut Vec<(RawLang, String)>, lang: RawLang, text: &str) {
 
 // Prefer local syntax over the length of either neighboring clause.
 fn digit_language(
+    jieba: &Jieba,
     left: Option<&(RawLang, String)>,
     number: &str,
     right: Option<&(RawLang, String)>,
@@ -219,9 +208,8 @@ fn digit_language(
     if before == RawLang::Ja || after == RawLang::Ja {
         return Lang::Ja;
     }
-    // Units attached by tokenize_raw, Chinese counters and ordinal markers.
+    // Units attached by tokenize_raw and explicit Chinese ordinals.
     if number.contains(|c: char| c.is_ascii_alphabetic() || c == '℃')
-        || (after == RawLang::Zh && starts_with_quantifier(next))
         || prev.trim_end().ends_with('第')
     {
         return Lang::Zh;
@@ -231,6 +219,21 @@ fn digit_language(
     // the English name (Windows 11, GPT-4o), even across a space.
     let left_en = before == RawLang::En && !ends_with_punct(prev.trim_end());
     let right_en = after == RawLang::En && !ends_with_punct(number.trim_end());
+    if left_en
+        && after == RawLang::Zh
+        && let Some(unit) = quantity_unit(next, jieba)
+    {
+        // Resolve an ambiguous counter only where it would pull a numeric
+        // suffix away from an English label (Windows 10升级 vs PDF 10份).
+        let prefix = &next[..next.char_indices().nth(2).map_or(next.len(), |(i, _)| i)];
+        let verb = jieba
+            .tag(prefix, false)
+            .first()
+            .is_some_and(|word| word.word.len() > unit.len() && word.tag.starts_with('v'));
+        if !verb {
+            return Lang::Zh;
+        }
+    }
     if left_en || right_en {
         Lang::En
     } else if before == RawLang::Zh || after == RawLang::Zh {
@@ -242,7 +245,11 @@ fn digit_language(
     }
 }
 
-fn assign_digit_lang_v2(spans: Vec<(RawLang, String)>, default: Lang) -> Vec<(Lang, String)> {
+fn assign_digit_lang_v2(
+    spans: Vec<(RawLang, String)>,
+    jieba: &Jieba,
+    default: Lang,
+) -> Vec<(Lang, String)> {
     let n = spans.len();
     if n == 0 {
         return Vec::new();
@@ -261,7 +268,7 @@ fn assign_digit_lang_v2(spans: Vec<(RawLang, String)>, default: Lang) -> Vec<(La
     for (i, (kind, number)) in spans.iter().enumerate() {
         if *kind == RawLang::Digit {
             let left = i.checked_sub(1).map(|j| &spans[j]);
-            langs[i] = digit_language(left, number, spans.get(i + 1), default);
+            langs[i] = digit_language(jieba, left, number, spans.get(i + 1), default);
         }
     }
 

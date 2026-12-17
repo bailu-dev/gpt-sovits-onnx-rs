@@ -13,6 +13,19 @@ use crate::preprocessor::{
     zh::number_normalization::{normalize_numbers, spoken_symbol},
 };
 
+/// Resolve structured text before any sentence boundaries or language decisions.
+/// Both reference prompts and synthesized text pass through this ordering.
+pub(super) fn prepare_for_speech(text: &str) -> Cow<'_, str> {
+    let mut prepared = super::identifiers::expand(text);
+    if let Cow::Owned(expanded) = super::math::expand(&prepared) {
+        prepared = Cow::Owned(expanded);
+    }
+    if let Cow::Owned(expanded) = expand_initials(&prepared) {
+        prepared = Cow::Owned(expanded);
+    }
+    prepared
+}
+
 pub(super) fn normalize_width(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -113,6 +126,11 @@ static TRADITIONAL_TO_SIMPLIFIED: Lazy<HashMap<char, char>> = Lazy::new(|| {
 
 /// Mandarin normalization before Jieba, G2PW and BERT.
 pub fn text_normalize_zh(text: &str) -> String {
+    static JIEBA: Lazy<jieba_rs::Jieba> = Lazy::new(jieba_rs::Jieba::new);
+    text_normalize_zh_with_jieba(text, &JIEBA)
+}
+
+pub(super) fn text_normalize_zh_with_jieba(text: &str, jieba: &jieba_rs::Jieba) -> String {
     let mut mandarin = String::with_capacity(text.len());
     let text = normalize_width(text);
     for c in normalize_digit_grouping(&text, Lang::Zh).chars() {
@@ -125,7 +143,7 @@ pub fn text_normalize_zh(text: &str) -> String {
             mandarin.push(TRADITIONAL_TO_SIMPLIFIED.get(&c).copied().unwrap_or(c));
         }
     }
-    let expanded = normalize_numbers(&mandarin);
+    let expanded = normalize_numbers(&mandarin, jieba);
     replace_consecutive_punctuation(&replace_punctuation_zh(&expanded))
 }
 
