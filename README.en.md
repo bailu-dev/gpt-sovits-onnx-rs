@@ -8,7 +8,11 @@ and a Rust runtime built on ONNX Runtime for x86-64 and arm64 CPUs.
 In CPU tests, the v2Pro **Mobile** preset streamed Mandarin speech at **3.8× real time**
 on a Galaxy S25 Ultra and **12.0× real time** on a Mac M4 Pro.
 
-Given a reference WAV, its exact transcript, and text to read, the library
+[V5 Turbo Quality](doc/v5_comparison.md) shares the V2Pro Quality frontend and GPT. Its [local ONNX export](doc/v5_turbo.md#reproduce) adds 415 MiB for 48 kHz speech. The same `V5Turbo-quality/` files support both playback modes.
+
+[Incremental V5 streaming](doc/v5_streaming.md) is available with `--v5-fast <directory> --stream`. In paired CPU tests, mean time to first audio fell from 828 to 271 ms on M4 Pro and from 2,615 to 1,131 ms on S25 Ultra. Aggregate RTF changed from 0.285 to 0.324 on Mac and from 0.892 to 0.898 on S25. See the [Rust CLI](doc/v5_rust.md#run-on-mac) and [harder Mac examples](doc/v5_comparison.md#harder-mac-examples).
+
+Given a reference WAV, its exact transcript, and text to read, V2Pro
 generates 32 kHz mono audio in the reference voice. Rust apps can receive PCM
 in chunks or as a complete utterance. The CLI example writes a WAV file using
 the same models.

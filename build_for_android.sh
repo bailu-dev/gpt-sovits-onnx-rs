@@ -52,9 +52,9 @@ export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$OUT/android-toolchain.cmake"
 export ORT_LIB_LOCATION="$LIBRARIES" ORT_PREFER_DYNAMIC_LINK=1
 export CARGO_ENCODED_RUSTFLAGS=$'-C\x1ftarget-cpu=generic\x1f-C\x1flink-arg=-Wl,-z,max-page-size=16384\x1f-C\x1flink-arg=-Wl,-z,common-page-size=16384'
 cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" --release \
-    --features jni,shared-ort-pool --example gpt_sovits_demo --example gpt_sovits_demo_jni
+    --features jni,shared-ort-pool --example gpt_sovits_demo --example gpt_sovits_demo_jni --example v5_bench
 BIN="$CARGO_TARGET_DIR/$TARGET/release/examples"
-cp "$BIN/gpt_sovits_demo" "$OUT/"
+cp "$BIN/gpt_sovits_demo" "$BIN/v5_bench" "$OUT/"
 cp "$BIN/libgpt_sovits_demo_jni.so" "$LIBRARIES/"
 echo "Android CLI: $OUT/gpt_sovits_demo"
 echo "Android libraries: $LIBRARIES"

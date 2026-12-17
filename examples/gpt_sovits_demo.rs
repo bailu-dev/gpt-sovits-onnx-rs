@@ -20,6 +20,9 @@ fn default_model_path() -> PathBuf {
 struct Args {
     #[arg(long, default_value_os_t = default_model_path())]
     model_path: PathBuf,
+    /// V5 Turbo Quality acoustic directory. Use --model-path for the V2Pro frontend.
+    #[arg(long, conflicts_with = "dump_qnn_inputs")]
+    v5_fast: Option<PathBuf>,
     /// Override the model bundle's infer_params.json.
     #[arg(long)]
     params: Option<PathBuf>,
@@ -52,12 +55,12 @@ struct Args {
     /// Require adaptive PCM streaming. Streaming graphs select this mode automatically.
     #[arg(long)]
     stream: bool,
-    /// First adaptive block in semantic tokens.
-    #[arg(long, default_value_t = 8)]
-    block_tokens: usize,
+    /// Initial semantic block (VITS 8, incremental V5 desktop 12 or Android 24).
+    #[arg(long)]
+    block_tokens: Option<usize>,
     /// Intra-op threads for the per-token T2S decoder only.
     #[cfg(not(feature = "shared-ort-pool"))]
-    #[arg(long)]
+    #[arg(long, conflicts_with = "v5_fast")]
     decoder_threads: Option<NonZeroUsize>,
     /// Android ONNX Runtime shared library. Defaults to libonnxruntime.so.
     #[cfg(target_os = "android")]
@@ -74,7 +77,7 @@ struct Args {
     dump_qnn_inputs: Option<PathBuf>,
     /// Directory containing the Qualcomm QNN provider and runtime libraries.
     #[cfg(target_os = "android")]
-    #[arg(long, conflicts_with_all = ["stream", "dump_qnn_inputs"], help_heading = "Optional QNN pipeline")]
+    #[arg(long, conflicts_with_all = ["stream", "dump_qnn_inputs", "v5_fast"], help_heading = "Optional QNN pipeline")]
     qnn_libraries: Option<PathBuf>,
     /// Compile an EPContext beside the generator before running inference.
     #[cfg(target_os = "android")]
@@ -176,6 +179,10 @@ fn create_model(args: &Args) -> Result<TTSModel, GSVError> {
             assets_dir
         )));
     }
+    if let Some(fast) = &args.v5_fast {
+        configure_onnx_sessions(OnnxSessionOptions { spinning: false }).map_err(GSVError::from)?;
+        return TTSModel::from_v5_fast(assets_dir, fast);
+    }
     #[cfg(not(feature = "shared-ort-pool"))]
     if let Some(threads) = args.decoder_threads {
         return TTSModel::from_bundle_with_decoder_threads(assets_dir, threads);
@@ -196,6 +203,8 @@ fn write_wav(spec: WavSpec, samples: &[f32], filename: &str) -> Result<(), GSVEr
 enum Mode {
     Synchronous,
     Streaming,
+    V5Fast,
+    V5Stream,
     #[cfg(target_os = "android")]
     QnnPipeline,
 }
@@ -245,13 +254,36 @@ fn run_inference(
                 let (spec, pcm) = model.synthesize_sync(&args.text, sampling, lang, postprocess)?;
                 receive(spec, pcm);
             }
+            Mode::V5Stream => {
+                let mut options = V5StreamOptions::default();
+                if let Some(first) = args.block_tokens {
+                    options.first_tokens = first;
+                }
+                model.synthesize_v5_stream_sync(
+                    &args.text,
+                    sampling,
+                    lang,
+                    postprocess,
+                    options,
+                    || false,
+                    receive,
+                )?;
+            }
+            Mode::V5Fast => model.synthesize_v5_chunks_sync(
+                &args.text,
+                sampling,
+                lang,
+                postprocess,
+                || false,
+                receive,
+            )?,
             Mode::Streaming => model.synthesize_token_chunks_sync(
                 &args.text,
                 sampling,
                 lang,
                 postprocess,
                 TokenStreamOptions {
-                    block_tokens: args.block_tokens,
+                    block_tokens: args.block_tokens.unwrap_or(8),
                     vits_left_context_tokens: None,
                 },
                 || false,
@@ -356,7 +388,11 @@ fn main() -> Result<(), GSVError> {
         return Ok(());
     }
 
-    let mode = if args.stream || model.has_streaming_vits() {
+    let mode = if args.v5_fast.is_some() && args.stream {
+        Mode::V5Stream
+    } else if args.v5_fast.is_some() {
+        Mode::V5Fast
+    } else if args.stream || model.has_streaming_vits() {
         Mode::Streaming
     } else {
         Mode::Synchronous
@@ -374,9 +410,16 @@ fn main() -> Result<(), GSVError> {
     } else {
         mode
     };
+    let block_tokens = match mode {
+        Mode::V5Stream => args
+            .block_tokens
+            .unwrap_or(V5StreamOptions::default().first_tokens),
+        Mode::Streaming => args.block_tokens.unwrap_or(8),
+        _ => 0,
+    };
     println!(
         "mode={mode:?} block_tokens={} top_k={} top_p={} temperature={} repetition_penalty={} seed={:?}",
-        args.block_tokens,
+        block_tokens,
         infer.top_k,
         infer.top_p,
         infer.temperature,

@@ -7,7 +7,11 @@ GPT-SoVITS ONNX RS 是 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) 的�
 和 arm64。使用 v2Pro **Mobile** 在 CPU 上流式合成普通话，Galaxy S25 Ultra 的速度约为实时的
 **3.8 倍**，Mac M4 Pro 约为 **12.0 倍**。
 
-给定参考 WAV、它的准确转录和待朗读文本，库以参考音色生成 32 kHz 单声道音频。Rust 应用
+[V5 Turbo Quality](doc/v5_comparison.md) 复用 V2Pro Quality 前端和 GPT，输出 48 kHz 单声道音频。[本地导出](doc/v5_turbo.md#reproduce)的 `V5Turbo-quality/` 包含 415 MiB 声学模型，标准和增量流式两种模式共用这套权重。
+
+通过 `--v5-fast <目录> --stream` 开启 [V5 增量流式合成](doc/v5_streaming.md)。在同一组 CPU 对照测试中，M4 Pro 平均首包延迟从 828 ms 降至 271 ms，S25 Ultra 从 2,615 ms 降至 1,131 ms。Mac 总 RTF 从 0.285 变为 0.324，S25 从 0.892 变为 0.898。详见 [Rust 运行命令](doc/v5_rust.md#run-on-mac)和 [Mac 复杂文本对比试听](doc/v5_comparison.md#harder-mac-examples)。
+
+给定参考 WAV、它的准确转录和待朗读文本，V2Pro 以参考音色生成 32 kHz 单声道音频。Rust 应用
 可以逐块接收 PCM 或一次取回整段音频，命令行示例可以用同一套模型直接生成 WAV。
 
 ## 音频试听

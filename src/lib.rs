@@ -24,14 +24,16 @@ mod infer_params;
 mod logits_sampler;
 mod onnx_builder;
 pub use onnx_builder::{OnnxSessionOptions, configure_onnx_sessions};
-#[cfg(target_os = "android")]
-mod qnn_pipeline;
 mod postprocess;
 mod preprocessor;
+#[cfg(target_os = "android")]
+mod qnn_pipeline;
 mod sv;
 mod t2s_cache;
 mod token_stream;
 pub use token_stream::TokenStreamOptions;
+mod v5;
+pub use v5::V5StreamOptions;
 mod vocoder;
 
 use onnx_builder::create_onnx_cpu_session;
@@ -119,6 +121,7 @@ pub struct ReferenceData {
 enum VitsReference {
     Audio(Array2<f32>),
     Features(ArrayD<f32>),
+    V5(v5::Prompt),
 }
 
 struct ReferencePaths {
@@ -158,6 +161,7 @@ impl ReferencePaths {
 pub struct TTSModel {
     text_processor: TextProcessor,
     sovits: Option<Vocoder>,
+    v5: Option<Box<v5::Fast>>,
     reference_paths: ReferencePaths,
     reference_sessions: Option<ReferenceSessions>,
     t2s_fs_decoder: Session,
@@ -186,7 +190,9 @@ impl TTSModel {
             .ok_or_else(|| GSVError::from("Reference data not initialized"))?
             .clone();
         let VitsReference::Features(ge) = &reference.vits else {
-            return Err(GSVError::from("QNN calibration requires a split VITS reference graph"));
+            return Err(GSVError::from(
+                "QNN calibration requires a split VITS reference graph",
+            ));
         };
         let mut inputs = Vec::new();
         for (_, phones, bert) in self.text_processor.get_phone_and_bert(text, lang)? {
@@ -234,6 +240,7 @@ impl TTSModel {
             sv_path,
             false,
             None,
+            None,
         )
     }
 
@@ -249,6 +256,7 @@ impl TTSModel {
         sv_path: Option<P>,
         lazy_reference: bool,
         decoder_threads: Option<NonZeroUsize>,
+        fast_root: Option<&Path>,
     ) -> Result<Self, GSVError> {
         info!("Initializing TTSModel with ONNX sessions");
         info!("use cpu cores: {:?}", BIG_CORES.as_slice());
@@ -271,7 +279,7 @@ impl TTSModel {
 
         let output_spec = WavSpec {
             channels: 1,
-            sample_rate: 32000,
+            sample_rate: if fast_root.is_some() { v5::RATE } else { 32000 },
             bits_per_sample: 32,
             sample_format: hound::SampleFormat::Float,
         };
@@ -288,8 +296,14 @@ impl TTSModel {
             t2s_kv_io_names(num_layers);
 
         let sovits_path = sovits_path.as_ref();
-        let sovits = Vocoder::load(sovits_path)?;
-        let vits_reference = if sovits.uses_reference_features() {
+        let (sovits, v5) = match fast_root {
+            Some(root) => (None, Some(Box::new(v5::Fast::load(root)?))),
+            None => (Some(Vocoder::load(sovits_path)?), None),
+        };
+        let vits_reference = if sovits
+            .as_ref()
+            .is_some_and(Vocoder::uses_reference_features)
+        {
             if sv_path.is_none() {
                 return Err(GSVError::from("Split SoVITS requires an SV model"));
             }
@@ -316,7 +330,8 @@ impl TTSModel {
                 BertModel::new(bert_path)?,
             )?
             .with_japanese_dictionary(sovits_path.with_file_name("g2p_ja")),
-            sovits: Some(sovits),
+            sovits,
+            v5,
             reference_paths,
             reference_sessions,
             t2s_fs_decoder: create_onnx_cpu_session(t2s_fs_decoder_path)?,
@@ -334,12 +349,12 @@ impl TTSModel {
 
     /// Load the standard ONNX files from the supplied model directory.
     pub fn from_bundle(root: &Path) -> Result<Self, GSVError> {
-        Self::load_bundle(root, false, None)
+        Self::load_bundle(root, false, None, None)
     }
 
     /// Open synthesis sessions. Reference sessions are scoped to preprocessing a cache miss.
     pub fn from_bundle_lazy_reference(root: &Path) -> Result<Self, GSVError> {
-        Self::load_bundle(root, true, None)
+        Self::load_bundle(root, true, None, None)
     }
 
     /// Load a bundle with an independent thread count for the per-token T2S
@@ -349,13 +364,26 @@ impl TTSModel {
         root: &Path,
         threads: NonZeroUsize,
     ) -> Result<Self, GSVError> {
-        Self::load_bundle(root, false, Some(threads))
+        Self::load_bundle(root, false, Some(threads), None)
+    }
+
+    /// Share the frontend and GPT files of a V2Pro bundle with V5 Turbo Fast.
+    /// The two directories can also point at the same merged bundle. Reference
+    /// preprocessing sessions are released once the 48 kHz voice is prepared.
+    pub fn from_v5_fast(frontend: &Path, acoustic: &Path) -> Result<Self, GSVError> {
+        let threads = if cfg!(feature = "shared-ort-pool") {
+            None
+        } else {
+            NonZeroUsize::new(2)
+        };
+        Self::load_bundle(frontend, true, threads, Some(acoustic))
     }
 
     fn load_bundle(
         root: &Path,
         lazy_reference: bool,
         decoder_threads: Option<NonZeroUsize>,
+        fast_root: Option<&Path>,
     ) -> Result<Self, GSVError> {
         let sv = root.join("sv.onnx");
         Self::with_reference_loading(
@@ -367,9 +395,10 @@ impl TTSModel {
             Some(root.join("bert.onnx")),
             Some(root.join("g2pW.onnx")),
             Some(root.join("g2p_en")),
-            sv.is_file().then_some(sv),
+            (fast_root.is_none() && sv.is_file()).then_some(sv),
             lazy_reference,
             decoder_threads,
+            fast_root,
         )
     }
 
@@ -444,7 +473,9 @@ impl TTSModel {
             }
         };
 
-        let vits = if let Some(reference) = &mut sessions.vits {
+        let vits = if let Some(fast) = &mut self.v5 {
+            VitsReference::V5(fast.prepare(&ref_audio_32k, &prompts, &ref_seq)?)
+        } else if let Some(reference) = &mut sessions.vits {
             let sv_emb = sv_emb
                 .as_ref()
                 .ok_or_else(|| GSVError::from("Missing SV embedding for SoVITS reference"))?;
@@ -531,11 +562,13 @@ impl TTSModel {
             serde_json::from_slice(bytes).map_err(anyhow::Error::from)?;
         let split = self.reference_paths.vits.is_some();
         let valid = match &reference.vits {
+            VitsReference::V5(prompt) => self.v5.is_some() && prompt.valid(),
             VitsReference::Features(ge) => {
                 split && !ge.is_empty() && ge.iter().all(|v| v.is_finite())
             }
             VitsReference::Audio(audio) => {
                 !split
+                    && self.v5.is_none()
                     && audio.nrows() == 1
                     && !audio.is_empty()
                     && audio.iter().all(|v| v.is_finite())
@@ -873,6 +906,21 @@ impl TTSModel {
         lang_id: LangId,
         postprocess_params: PostprocessParams,
     ) -> Result<(WavSpec, Vec<f32>), GSVError> {
+        if self.v5.is_some() {
+            let mut audio = Vec::new();
+            self.synthesize_v5_chunks_sync(
+                text,
+                sampling_param,
+                lang_id,
+                postprocess_params,
+                || false,
+                |_, pcm| {
+                    audio.extend(pcm);
+                    true
+                },
+            )?;
+            return Ok((self.output_spec, audio));
+        }
         if self.has_streaming_vits() {
             return Err(GSVError::from(
                 "Non-streaming synthesis requires an ordinary VITS graph",
@@ -997,7 +1045,11 @@ mod reference_tests {
         assert!(first.sv_emb == restored.sv_emb);
         assert!(ge(&first) == ge(&restored));
 
-        assert!(model.process_reference_sync(Path::new(&bundle), &text, LangId::Auto).is_err());
+        assert!(
+            model
+                .process_reference_sync(Path::new(&bundle), &text, LangId::Auto)
+                .is_err()
+        );
         assert!(Arc::ptr_eq(&restored, &model.reference_data().unwrap()));
     }
 }

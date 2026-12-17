@@ -3,7 +3,17 @@
 Pro 系列默认导出增量流式 Quality，文本部分使用 Mobile 动态 INT8。
 已有模型包可以直接使用[项目快速开始](../Readme.md#快速开始)或[校验命令](#流式-vits-导出)。
 
+## V5 Turbo Quality
+
+[按 V5 导出步骤准备上游代码、权重和 Python 环境](../doc/v5_turbo.md#reproduce)后，在项目根目录运行 `gpt-sovits-upstream/.venv/bin/python scripts/export_v5_turbo.py`。默认导出 Quality，自动量化 DiT 与部分声码器卷积。
+
+- `models/gpt-sovits/V5Turbo-quality/` 包含 Rust 使用的五个 ONNX 图，合计 415.06 MiB。通过 `--quality-dir` 指定部署目录。
+- `target/v5-turbo/graphs/` 保留用于基准测试和 PyTorch 核对的全部八个图。通过 `--output` 指定验证目录。
+- [Rust 运行示例](../doc/v5_rust.md#run-on-mac)通过 `--model-path` 指向 `V2Pro-quality/`，通过 `--v5-fast` 指向 `V5Turbo-quality/`。加上 `--stream` 开启增量合成。[性能与试听对比](../doc/v5_comparison.md)使用同一套 Quality 权重。
+
 ## 从权重导出
+
+以下步骤适用于 V2Pro 系列。
 
 在 GPT-SoVITS ONNX RS 项目根目录运行。macOS 开发机需安装 Git、Rust、CMake、FFmpeg 和 `uv`。
 设备运行所需的 Android 工具链见 [Android 真机指南](../Readme.md#android-真机构建与使用)。

@@ -1,5 +1,7 @@
 # 性能记录
 
+[V5 Turbo Quality 与 V2Pro 的同文本对照](v5_comparison.md)覆盖 Mac 和 S25 Ultra 的首包延迟、总 RTF、峰值 RSS 和音色相似度，另附 Mac 复杂文本试听。[增量流式报告](v5_streaming.md)记录了播放卡顿和参考音长度对音质的影响。
+
 ## 2026 年 12 月 18 日 · Mac 与 S25 Ultra 的流式 CPU 实测
 
 在 Galaxy S25 Ultra 上，Mobile 比 Quality 平均早 **380 ms** 返回首块 PCM，

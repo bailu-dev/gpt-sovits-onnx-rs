@@ -267,6 +267,9 @@ impl Vocoder {
         let started = std::time::Instant::now();
         let frame = arr1(&[start_frame as i64]);
         let mut feeds = match (&reference.vits, &reference.sv_emb) {
+            (VitsReference::V5(_), _) => {
+                return Err(GSVError::from("VITS requires a VITS reference"));
+            }
             (VitsReference::Features(_), _) if self.has_sentence_condition() => {
                 let mut feeds =
                     inputs!["pred_semantic" => TensorRef::from_array_view(pred_semantic)?];
