@@ -11,6 +11,12 @@ const MEASURES: &[(&str, &str)] = &[
     ("cm²", "平方厘米"),
     ("cm3", "立方厘米"),
     ("cm³", "立方厘米"),
+    ("ms", "毫秒"),
+    ("GHz", "吉赫兹"),
+    ("MHz", "兆赫兹"),
+    ("kHz", "千赫兹"),
+    ("Hz", "赫兹"),
+    ("fps", "帧"),
     ("mm", "毫米"),
     ("cm", "厘米"),
     ("kg", "千克"),
@@ -25,12 +31,14 @@ const MEASURES: &[(&str, &str)] = &[
     ("m", "米"),
     ("s", "秒"),
 ];
-const QUANTIFIERS: &str = r"(?:平方厘米|立方厘米|平方米|立方米|分贝|毫秒|小时|(?:[千毫微]克)|(?:[千分厘毫微]米)|(?:亿|千万|百万|万|千|百|十)?吨|(?:亿|千万|百万|万|千|百|美)?元|(?:亿|千万|百万|万|千|百)?块|[处台架枚趟幅平方堵间床株批项例列篇栋注亩封艘把目套段人所朵匹张座回场尾条个首阙阵网炮顶丘棵只支袭辆挑担颗壳窠曲墙群腔砣客贯扎捆刀令打手罗坡山岭江溪钟队单双对出口头脚板跳枝件贴针线管名位身堂课本页家户层丝毫厘分钱两斤铢石钧锱忽寸尺丈里寻常铺程米撮勺合升斗盘碗碟叠桶笼盆盒杯斛锅簋篮罐瓶壶卮盏箩箱煲啖袋钵年月日号季刻时周天秒旬纪岁世更夜春夏秋冬代伏辈丸泡粒幢堆根道面片角毛亿万千百])";
+const QUANTIFIERS: &str = r"(?:吉赫兹|兆赫兹|千赫兹|赫兹|平方厘米|立方厘米|平方米|立方米|分贝|毫秒|小时|(?:[千毫微]克)|(?:[千分厘毫微]米)|(?:亿|千万|百万|万|千|百|十)?吨|(?:亿|千万|百万|万|千|百|美)?元|(?:亿|千万|百万|万|千|百)?块|[帧次章倍部处台架枚趟幅平方堵间床株批项例列篇栋注亩封艘把目套段人所朵匹张座回场尾条个首阙阵网炮顶丘棵只支袭辆挑担颗壳窠曲墙群腔砣客贯扎捆刀令打手罗坡山岭江溪钟队单双对出口头脚板跳枝件贴针线管名位身堂课本页家户层丝毫厘分钱两斤铢石钧锱忽寸尺丈里寻常铺程米撮勺合升斗盘碗碟叠桶笼盆盒杯斛锅簋篮罐瓶壶卮盏箩箱煲啖袋钵年月日号季刻时周天秒旬纪岁世更夜春夏秋冬代伏辈丸泡粒幢堆根道面片角毛亿万千百])";
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid Mandarin normalization regex")
 }
 
+static DOLLAR: Lazy<Regex> = Lazy::new(|| regex(r"\$([0-9]+(?:\.[0-9]+)?)"));
+static ORDINAL: Lazy<Regex> = Lazy::new(|| regex(r"第([0-9]+)"));
 static DATE: Lazy<Regex> =
     Lazy::new(|| regex(r"([0-9]{4})([-/. ])(0[1-9]|1[0-2])([-/. ])(0[1-9]|[12][0-9]|3[01])"));
 static YEAR: Lazy<Regex> = Lazy::new(|| regex(r"([0-9]+)年"));
@@ -48,7 +56,8 @@ static MOBILE: Lazy<Regex> =
     Lazy::new(|| regex(r"(?:\+?86 *)?1(?:[38][0-9]|5[0-35-9]|7[678]|9[89])[0-9]{8}"));
 static LANDLINE: Lazy<Regex> =
     Lazy::new(|| regex(r"(?:0(?:10|2[1-3]|[3-9][0-9]{2})-?)?[1-9][0-9]{6,7}"));
-static SERVICE_NUMBER: Lazy<Regex> = Lazy::new(|| regex(r"400-?[0-9]{3}-?[0-9]{4}"));
+static SERVICE_NUMBER: Lazy<Regex> =
+    Lazy::new(|| regex(r"400-?[0-9]{3}-?[0-9]{4}|[0-9]{3}-[0-9]{3,4}-[0-9]{4}"));
 static FRACTION: Lazy<Regex> = Lazy::new(|| regex(r"(-?)([0-9]+)/([0-9]+)"));
 static PERCENT: Lazy<Regex> = Lazy::new(|| regex(r"(-?)([0-9]+(?:\.[0-9]+)?)%"));
 const SUPERSCRIPTS: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹ˣʸⁿ";
@@ -72,6 +81,11 @@ fn measure_pattern() -> String {
 
 pub(in crate::preprocessor) fn is_numeric_unit(text: &str) -> bool {
     matches!(text, "°C" | "℃") || MEASURES.iter().any(|(unit, _)| *unit == text)
+}
+
+pub(in crate::preprocessor) fn starts_with_quantifier(text: &str) -> bool {
+    static PREFIX: Lazy<Regex> = Lazy::new(|| regex(&format!("^{QUANTIFIERS}")));
+    PREFIX.is_match(text)
 }
 
 pub(in crate::preprocessor) fn spoken_symbol(c: char) -> Option<&'static str> {
@@ -115,7 +129,10 @@ pub(in crate::preprocessor) fn spoken_symbol(c: char) -> Option<&'static str> {
 }
 
 pub(in crate::preprocessor) fn normalize_numbers(text: &str) -> String {
-    let text = bounded_replace(&DATE, text, |c| {
+    let text = DOLLAR.replace_all(text, |c: &Captures<'_>| {
+        format!("{}美元", number_text(&c[1]))
+    });
+    let text = bounded_replace(&DATE, &text, |c| {
         if c[2] != c[4] {
             return c[0].to_owned();
         }
@@ -188,10 +205,11 @@ pub(in crate::preprocessor) fn normalize_numbers(text: &str) -> String {
                     .map(|index| b"0123456789xyn"[index] as char)
             })
             .collect();
-        format!("的{exponent}次方")
+        format!("的{}次方", expand_zh(&exponent))
     });
     let text = DECIMAL.replace_all(&text, |c: &Captures<'_>| number_text(&c[0]));
     let text = NEGATIVE.replace_all(&text, |c: &Captures<'_>| number_text(&c[0]));
+    let text = ORDINAL.replace_all(&text, |c: &Captures<'_>| format!("第{}", expand_zh(&c[1])));
     let text = QUANTITY.replace_all(&text, |c: &Captures<'_>| {
         let amount = expand_zh(&c[1]);
         let amount = if amount == "二" && !matches!(&c[3], "年" | "月" | "日" | "号") {
@@ -306,21 +324,18 @@ fn minus(sign: &str) -> &str {
     if sign == "-" { "负" } else { "" }
 }
 
-fn number_text(token: &str) -> String {
+pub(in crate::preprocessor) fn number_text(token: &str) -> String {
     let (sign, token) = token.strip_prefix('-').map_or(("", token), |n| ("负", n));
     let Some((integer, fraction)) = token.split_once('.') else {
         return format!("{sign}{}", expand_zh(token));
     };
     let integer = if integer.is_empty() { "0" } else { integer };
     let mut result = format!("{sign}{}点", expand_zh(integer));
-    result.push_str(&digits(fraction.trim_end_matches('0'), false));
-    if fraction.ends_with('0') {
-        result.push('零');
-    }
+    result.push_str(&digits(fraction, false));
     result
 }
 
-fn digits(value: &str, alternate_one: bool) -> String {
+pub(in crate::preprocessor) fn digits(value: &str, alternate_one: bool) -> String {
     const DIGITS: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
     value
         .bytes()

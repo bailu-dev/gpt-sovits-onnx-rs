@@ -89,6 +89,51 @@ cargo run --release --example gpt_sovits_demo -- \
 - **在 Android 上运行**从下面的[真机构建与使用](#android-真机构建与使用)继续。
 - **导出自己的权重或量化模型**从[模型导出](scripts/README.md#从权重导出)开始。
 
+## 中英混读
+
+像「请用OpenAI的API测试GPT-4。」这样的句子，使用默认的 `--lang auto` 即可。
+大小写会影响读音。`AI`、`IT`、`US` 逐个字母读，`it` 和 `us` 按普通单词读，
+`NASA` 保留词典里的整词读音。遇到读法有歧义的缩写，可以在字母之间加空格来指定逐字母读法，例如 `N A S A`。
+
+数字的读法取决于相邻的词和单位。例如，`2台电脑` 读作「两台电脑」，中文句子中的
+`Windows 11` 保留英文读法。`内存是16GB` 中的容量读作「十六 G B」，
+英文句子 `Use 16GB of RAM` 中则读作「sixteen gigabytes」。
+版本号 `v2.1.3` 中的两个点和编号 `A007` 中的两个零都会读出来。
+
+中英混读的长句会按预估朗读长度分段，流式和整段合成都优先在逗号处短暂停顿。
+标点较少时，系统会寻找中英文切换处或词语边界。长篇解说中，可以在希望停顿的位置加上逗号。
+
+使用普通话参考音时，系统在英文短语和 `Settings`、`Save Changes` 等界面名称与中文之间
+加入轻微停顿，让英文的开头和结尾更清楚。其他参考音在 `auto` 模式下也使用相同规则。
+
+朗读设备设置说明时，可以把编号名称和内容写在一起。
+
+| 输入 | 读法 |
+|---|---|
+| `配对码是 482-019` | 配对码是四八二，零一九 |
+| `Pairing code AB-0079` | Pairing code A B, zero zero seven nine |
+| `设备的 IMEI 是 490154203237518` | 设备的 I M E I 是四九零，一五四，二零三，二三七，五一八 |
+| `https://example.com/pair?code=007` | H T T P S colon double slash example dot com slash pair question mark code equals zero zero seven |
+
+纯数字的验证码跟随上下文语言逐位读出，字母数字混合的代码和网址用英文读。
+空格或连字符分隔的代码按原有分组停顿，连续的 15 位 IMEI 按每组三位朗读。
+
+## 数学表达式朗读
+
+可以在纯文本算式前加上希望使用的语言。例如，`请计算 12 ÷ 3 = 4。Now 2^3 = 8.`
+的第一道题用普通话朗读，第二道题用英语朗读。单独输入纯数字算式时默认用普通话，
+含拉丁字母变量的独立算式倾向用英语朗读。
+
+| 输入 | 读法 |
+|---|---|
+| `比例是 3/4` | 比例是四分之三 |
+| `The fraction is 3/4` | The fraction is three quarters |
+| `Check x² + y² = z²` | Check X squared plus Y squared equals Z squared |
+| `请计算 √16 = 4` | 请计算根号十六等于四 |
+
+用 `÷` 或两边带空格的斜杠可以明确表示除法。`x^2` 和 `x²` 都表示幂。
+在「你好^世界」这样的普通文本中，`^` 仍表示停顿。
+
 ## 日语与自动混读
 
 使用日语前，给当前模型目录安装 NAIST-JDic 词典。脚本下载并校验固定版本，解压到
@@ -103,8 +148,12 @@ cargo run --release --example gpt_sovits_demo -- \
   --output japanese.wav
 ```
 
-`--lang auto` 是默认模式。检测到假名时，原始行里的汉字按日语读，英文单词走英文前端。
-纯汉字行默认按普通话读，像「大丈夫」这种纯汉字日文可用 `--lang ja`。参考音的
+`--lang auto` 是默认模式。纯汉字行默认按普通话读。同一行里出现假名时，
+读法有歧义的汉字优先按日语读。如果同时检测到明显的中文用字或词语，系统会结合标点和引号区分语言。
+例如，`他说「東京に行きます」然后走了。` 中的引文按日语读。英文单词和 `GPT-4` 这样的名称保留英文读法。
+
+读法有歧义时，可以把中文和日文分行写。使用 `--lang ja` 把所有汉字按日语读，
+也适用于「大丈夫」这样的纯汉字日文。粤语夹英文或日语可用 `--lang yue`。参考音的
 `--ref-lang` 独立设置，默认也是 `auto`。Rust API 对应 `LangId::Auto` 与
 `LangId::Japanese`。
 [词典来源](https://github.com/jpreprocess/jpreprocess/releases/tag/v0.15.0)

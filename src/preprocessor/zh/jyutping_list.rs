@@ -54,12 +54,10 @@ fn load_dict() -> HashMap<String, Vec<String>> {
             for m in matches {
                 t.insert(m.0, m.1);
             }
+            // Some entries (e.g. 年卅晚) expand a character into two syllables.
+            // Keep shorter matches available for one-character BERT alignment.
             if columns[0].chars().count() != t.len() {
-                // todo: fix in future
-                // warn!(
-                //     "char and jyutping size not match in dict, {} vs {:?}",
-                //     columns[0], t
-                // );
+                continue;
             }
             res.insert(columns[0].to_owned(), t);
             // debug!("{}: {}",columns[0].to_owned(), columns[1].to_owned())
@@ -141,17 +139,14 @@ pub fn get_jyutping_list(text: &str) -> Vec<(String, String)> {
             let slice: String = chars[i..i + len].iter().collect();
             if let Some(jyutping) = DICT.get(&slice) {
                 debug!("use dict: {}: {:?}", slice, jyutping);
-                let text_single: Vec<String> = slice.chars().map(|v| v.to_string()).collect();
-                if jyutping.len() != text_single.len() {
-                    warn!("char and jyutping size not match in dict, fallback to single character");
-                    i += len;
-                } else {
-                    for (ii, jy) in jyutping.iter().enumerate() {
-                        res.push((text_single[ii].clone(), jy.to_string()));
-                    }
-                    i += len;
-                    found = true;
-                }
+                res.extend(
+                    slice
+                        .chars()
+                        .zip(jyutping)
+                        .map(|(c, jy)| (c.to_string(), jy.clone())),
+                );
+                i += len;
+                found = true;
                 break;
             }
         }

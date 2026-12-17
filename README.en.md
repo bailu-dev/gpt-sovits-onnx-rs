@@ -110,6 +110,59 @@ cargo run --release --example gpt_sovits_demo -- \
 - **Run on Android** with the [demo app or CLI](#build-and-run-on-android).
 - **Export your own weights or quantized models** with the [export guide (Chinese)](scripts/README.md#从权重导出).
 
+## English and Chinese in the same sentence
+
+Use the default `--lang auto` for text such as `请用OpenAI的API测试GPT-4。`
+Capitalization guides pronunciation. The engine spells out `AI`, `IT`, and
+`US`, reads `it` and `us` as words, and keeps the dictionary pronunciation
+of `NASA`. For an ambiguous abbreviation, separate the letters with spaces
+to request individual letter names, as in `N A S A`.
+
+Numbers follow nearby words and units. For example, `2台电脑` starts with
+`两台`, and `Windows 11` keeps the English number inside a Chinese sentence.
+In `内存是16GB`, the voice reads `十六` followed by the letters G and B.
+In `Use 16GB of RAM`, it says “sixteen gigabytes.” Version numbers such as
+`v2.1.3` keep both points, and codes such as `A007` keep both zeros.
+
+For long Mandarin–English sentences, streaming and whole-utterance synthesis
+estimate the spoken length and prefer short pauses at commas. With little
+punctuation, the splitter looks for language changes and word boundaries.
+Place a comma where you want a pause in a long instruction or narration.
+
+With a Mandarin reference voice, a short pause helps separate English
+phrases and labels such as `Settings` and `Save Changes` from nearby Mandarin.
+The same cues apply to mixed input in `auto` mode with other voices.
+
+For device setup instructions, include the label next to the value.
+
+| Input | Spoken form |
+|---|---|
+| `配对码是 482-019` | 配对码是四八二，零一九 |
+| `Pairing code AB-0079` | Pairing code A B, zero zero seven nine |
+| `IMEI 490154203237518` | I M E I four nine zero, one five four, two zero three, two three seven, five one eight |
+| `https://example.com/pair?code=007` | H T T P S colon double slash example dot com slash pair question mark code equals zero zero seven |
+
+Numeric codes follow the local language. Alphanumeric codes and web
+addresses use English. Each group in a spaced or hyphenated code gets
+a short pause. A continuous 15-digit IMEI is read in five groups of three.
+
+## Reading math aloud
+
+Put a few words in the desired language next to a plain-text expression.
+For example, `请计算 12 ÷ 3 = 4。Now 2^3 = 8.` reads the first equation in
+Mandarin and the second in English. A standalone numeric equation defaults
+to Mandarin. Latin variables favor English when there is no surrounding text.
+
+| Input | Spoken form |
+|---|---|
+| `比例是 3/4` | 比例是四分之三 |
+| `The fraction is 3/4` | The fraction is three quarters |
+| `Check x² + y² = z²` | Check X squared plus Y squared equals Z squared |
+| `请计算 √16 = 4` | 请计算根号十六等于四 |
+
+Use `÷` or a spaced slash for explicit division. Both `x^2` and `x²`
+express a power. In ordinary text such as `你好^世界`, the caret marks a pause.
+
 ## Japanese and mixed-language input
 
 Install the NAIST-JDic dictionary into the selected model directory before
@@ -126,10 +179,17 @@ cargo run --release --example gpt_sovits_demo -- \
   --output japanese.wav
 ```
 
-In the default `--lang auto` mode, kana makes the Han characters on that
-original input line read as Japanese. English words use the English frontend.
-Han-only lines default to Mandarin. Use `--lang ja` for Han-only Japanese text
-such as 「大丈夫」. The reference transcript has its own `--ref-lang` option,
+In `--lang auto`, Han-only lines default to Mandarin. Kana gives ambiguous
+Han characters on the same line a Japanese reading. When the text also
+contains recognizable Chinese words or characters, punctuation and quotes
+help separate the languages. For example, in `他说「東京に行きます」然后走了。`
+the quoted phrase uses Japanese. English words and labels like `GPT-4`
+keep their English readings.
+
+For ambiguous passages, put Mandarin and Japanese on separate lines.
+Use `--lang ja` to read all Han characters as Japanese, including short text
+such as 「大丈夫」. Use `--lang yue` for Cantonese with English or Japanese
+phrases. The reference transcript has its own `--ref-lang` option,
 which defaults to `auto`. In Rust, use `LangId::Auto` or `LangId::Japanese`.
 [Dictionary release](https://github.com/jpreprocess/jpreprocess/releases/tag/v0.15.0)
 

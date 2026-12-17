@@ -6,7 +6,9 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 
 use super::tokenize::{HAN_ONLY, TOKEN_REGEX};
-use super::zh::number_normalization::{is_numeric_unit, spoken_symbol};
+use super::zh::number_normalization::{
+    is_numeric_unit, number_text, spoken_symbol, starts_with_quantifier,
+};
 
 #[derive(Debug, Clone)]
 pub struct LangSpan {
@@ -25,22 +27,70 @@ enum RawLang {
 }
 
 static DIGIT_ONLY: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%?$").unwrap());
+    Lazy::new(|| Regex::new(r"^\$?[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%?$").unwrap());
 static ASCII_WORD: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^[a-zA-Z]+(?:['-][a-zA-Z]+)*$").unwrap());
 
 const PUNCT_CHARS: &[char] = &['，', '。', '！', '？', ',', '.', '!', '?', '…', '､', '｡'];
 
-/// Segment text into language spans (Python `LangSegmenter.getTexts` for auto mode).
-pub fn get_spans(text: &str, jieba: &Jieba, japanese_line: bool) -> Vec<LangSpan> {
-    let raw = tokenize_raw(text, jieba, japanese_line);
-    let default = if japanese_line { Lang::Ja } else { Lang::Zh };
-    let resolved = assign_digit_lang_v2(raw, default);
+// Use Chinese pronouns, particles, simplified forms and common phrases as
+// evidence. Shared kanji such as 東京 keep the original Japanese line context.
+static CHINESE_CUES: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?x)
+      [你您妳她吗嗎吧呢啊啥们們这這请说语谢欢东为读写听问见个时还让给对]
+    | [哋佢喺嘅咗唔啲冇嘢咁]
+    | 我[是想在要有会會喜] | [他她我語]說 | 請[問用說幫]
+    | 大家好 | 今天 | 明天 | 昨天 | 謝謝 | 再見 | 歡迎 | 然後 | 每次 | 中文 | 普通話 | 粵語",
+    )
+    .unwrap()
+});
+
+/// Split only for language detection. Punctuation stays in the same speech
+/// chunk and numeric separators stay with the surrounding digits.
+fn clauses(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    text.char_indices()
+        .filter_map(move |(i, c)| {
+            if !"「」『』“”\"(),.!?:;…".contains(c) {
+                return None;
+            }
+            let end = i + c.len_utf8();
+            let digit = |ch: char| ch.is_ascii_digit();
+            let internal = matches!(c, '.' | ',' | ':')
+                && text[..i].ends_with(digit)
+                && text[end..].starts_with(digit);
+            (!internal).then_some(end)
+        })
+        .chain(std::iter::once(text.len()))
+        .map(move |end| {
+            let part = &text[start..end];
+            start = end;
+            part
+        })
+}
+
+pub fn get_spans(text: &str, jieba: &Jieba, default: Lang, force_ja: bool) -> Vec<LangSpan> {
+    let mut raw = Vec::new();
+    let mixed = default == Lang::Ja && !force_ja && CHINESE_CUES.is_match(text);
+    if mixed {
+        for part in clauses(text) {
+            let japanese = contains_kana(part) && !CHINESE_CUES.is_match(part);
+            tokenize_raw(part, jieba, japanese, &mut raw);
+        }
+    } else {
+        tokenize_raw(text, jieba, default == Lang::Ja, &mut raw);
+    }
+    let resolved = assign_digit_lang_v2(raw, if mixed { Lang::Zh } else { default });
     merge_adjacent(resolved)
 }
 
-fn tokenize_raw(text: &str, jieba: &Jieba, japanese_line: bool) -> Vec<(RawLang, String)> {
-    let mut spans: Vec<(RawLang, String)> = Vec::new();
+fn tokenize_raw(
+    text: &str,
+    jieba: &Jieba,
+    japanese_line: bool,
+    spans: &mut Vec<(RawLang, String)>,
+) {
     let has_mandarin = !japanese_line && text.chars().any(is_han);
     for m in TOKEN_REGEX.find_iter(text) {
         let token = m.as_str();
@@ -55,40 +105,67 @@ fn tokenize_raw(text: &str, jieba: &Jieba, japanese_line: bool) -> Vec<(RawLang,
         if token.trim().is_empty() {
             continue;
         }
-        if japanese_line
-            && (HAN_ONLY.is_match(token) || contains_kana(token) || token.starts_with(['ー', 'ｰ']))
+        if (japanese_line && HAN_ONLY.is_match(token))
+            || contains_kana(token)
+            || token.starts_with(['ー', 'ｰ'])
         {
-            push_raw(&mut spans, RawLang::Ja, token);
+            push_raw(spans, RawLang::Ja, token);
         } else if HAN_ONLY.is_match(token) {
             for word in jieba.cut(token, true) {
                 if word.trim().is_empty() {
                     continue;
                 }
-                push_raw(&mut spans, RawLang::Zh, word);
+                push_raw(spans, RawLang::Zh, word);
             }
         } else if DIGIT_ONLY.is_match(token) {
-            push_raw(&mut spans, RawLang::Digit, token);
-        } else if has_mandarin
-            && is_numeric_unit(token)
-            && let Some((RawLang::Digit, number)) = spans.last_mut()
-            && number.trim_end().ends_with(|c: char| c.is_ascii_digit())
-        {
-            number.push_str(token);
+            push_raw(spans, RawLang::Digit, token);
+        } else if has_mandarin && attach_measure(spans, token, &text[m.end()..]) {
+            continue;
         } else if ASCII_WORD.is_match(token) {
-            push_raw(&mut spans, RawLang::En, token);
+            push_raw(spans, RawLang::En, token);
         } else if is_punct_token(token) {
-            push_raw(&mut spans, RawLang::Punct, token);
+            push_raw(spans, RawLang::Punct, token);
         } else if token.chars().all(|c| c.is_ascii_digit() || c == '.') {
-            push_raw(&mut spans, RawLang::Digit, token);
+            push_raw(spans, RawLang::Digit, token);
         } else if token.chars().any(|c| c.is_ascii_alphabetic()) {
-            push_raw(&mut spans, RawLang::En, token);
+            push_raw(spans, RawLang::En, token);
         } else if token.chars().any(|c| is_han(c)) {
-            push_raw(&mut spans, RawLang::Zh, token);
+            push_raw(spans, RawLang::Zh, token);
         } else {
-            push_raw(&mut spans, RawLang::Unknown, token);
+            push_raw(spans, RawLang::Unknown, token);
         }
     }
-    spans
+}
+
+fn attach_measure(spans: &mut Vec<(RawLang, String)>, token: &str, following: &str) -> bool {
+    let Some(((kind, number), previous)) = spans.split_last_mut() else {
+        return false;
+    };
+    if *kind != RawLang::Digit || !number.trim_end().ends_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    // A nearby English phrase can have its own measurements on a Chinese line.
+    if let Some((RawLang::En, words)) = previous.last()
+        && words.trim_end().ends_with(|c: char| c.is_ascii_lowercase())
+        && !following.trim_start().starts_with(is_han)
+    {
+        return false;
+    }
+    if is_numeric_unit(token) {
+        number.push_str(token);
+        return true;
+    }
+    // Storage sizes use a Mandarin quantity followed by the English letters.
+    let unit = token.trim_end_matches("/s");
+    if matches!(unit, "KB" | "MB" | "GB" | "TB") && DIGIT_ONLY.is_match(number.trim_end()) {
+        let amount = number_text(number.trim_end());
+        let rate = if unit == token { "" } else { "每秒" };
+        *kind = RawLang::Zh;
+        *number = format!("{rate}{amount}");
+        push_raw(spans, RawLang::En, unit);
+        return true;
+    }
+    false
 }
 
 fn push_raw(spans: &mut Vec<(RawLang, String)>, lang: RawLang, text: &str) {
@@ -114,6 +191,57 @@ fn push_raw(spans: &mut Vec<(RawLang, String)>, lang: RawLang, text: &str) {
     spans.push((lang, text.to_string()));
 }
 
+// Prefer local syntax over the length of either neighboring clause.
+fn digit_language(
+    left: Option<&(RawLang, String)>,
+    number: &str,
+    right: Option<&(RawLang, String)>,
+    default: Lang,
+) -> Lang {
+    let (before, prev) = left.map_or((RawLang::Punct, ""), |(l, s)| (*l, s.as_str()));
+    let (after, next) = right.map_or((RawLang::Punct, ""), |(l, s)| (*l, s.as_str()));
+    // Keep attached Latin identifiers together in Japanese too. A space
+    // before a counter still gives the Japanese frontend the full "3人".
+    if (before == RawLang::En
+        && prev.ends_with(|c: char| c.is_ascii_alphabetic())
+        && after == RawLang::Ja
+        && !next.starts_with([
+            '人', '年', '月', '日', '時', '分', '秒', '個', '本', '枚', '回', '円', '台', '歳',
+            '部', '件',
+        ]))
+        || (before == RawLang::Ja
+            && after == RawLang::En
+            && number.ends_with(|c: char| c.is_ascii_digit())
+            && next.starts_with(|c: char| c.is_ascii_uppercase()))
+    {
+        return Lang::En;
+    }
+    if before == RawLang::Ja || after == RawLang::Ja {
+        return Lang::Ja;
+    }
+    // Units attached by tokenize_raw, Chinese counters and ordinal markers.
+    if number.contains(|c: char| c.is_ascii_alphabetic() || c == '℃')
+        || (after == RawLang::Zh && starts_with_quantifier(next))
+        || prev.trim_end().ends_with('第')
+    {
+        return Lang::Zh;
+    }
+
+    // Punctuation closes the clause on its left. A numeric suffix stays with
+    // the English name (Windows 11, GPT-4o), even across a space.
+    let left_en = before == RawLang::En && !ends_with_punct(prev.trim_end());
+    let right_en = after == RawLang::En && !ends_with_punct(number.trim_end());
+    if left_en || right_en {
+        Lang::En
+    } else if before == RawLang::Zh || after == RawLang::Zh {
+        Lang::Zh
+    } else if before == RawLang::En || after == RawLang::En || number.starts_with('$') {
+        Lang::En
+    } else {
+        default
+    }
+}
+
 fn assign_digit_lang_v2(spans: Vec<(RawLang, String)>, default: Lang) -> Vec<(Lang, String)> {
     let n = spans.len();
     if n == 0 {
@@ -130,56 +258,10 @@ fn assign_digit_lang_v2(spans: Vec<(RawLang, String)>, default: Lang) -> Vec<(La
         })
         .collect();
 
-    if spans.iter().any(|(l, _)| *l == RawLang::Digit) {
-        for i in 0..n {
-            if spans[i].0 != RawLang::Digit {
-                continue;
-            }
-            if (i > 0 && spans[i - 1].0 == RawLang::Ja)
-                || (i + 1 < n && spans[i + 1].0 == RawLang::Ja)
-            {
-                langs[i] = Lang::Ja;
-                continue;
-            }
-            langs[i] = if i > 0 && spans[i - 1].0 == RawLang::Zh {
-                Lang::Zh
-            } else if i + 1 < n && spans[i + 1].0 == RawLang::Zh {
-                Lang::Zh
-            } else if i > 0 && spans[i - 1].0 == RawLang::En {
-                Lang::En
-            } else if i + 1 < n && spans[i + 1].0 == RawLang::En {
-                Lang::En
-            } else if i > 0 {
-                langs[i - 1]
-            } else if i + 1 < n {
-                langs[i + 1]
-            } else {
-                default
-            };
-
-            if i > 0 && i + 1 < n {
-                let prev_text = &spans[i - 1].1;
-                let next_text = &spans[i + 1].1;
-                if langs[i - 1] == langs[i + 1] {
-                    langs[i] = langs[i - 1];
-                } else if prev_text
-                    .chars()
-                    .last()
-                    .map_or(false, |c| PUNCT_CHARS.contains(&c))
-                {
-                    langs[i] = langs[i + 1];
-                } else if next_text
-                    .chars()
-                    .next()
-                    .map_or(false, |c| PUNCT_CHARS.contains(&c))
-                {
-                    langs[i] = langs[i - 1];
-                } else if prev_text.chars().count() >= next_text.chars().count() {
-                    langs[i] = langs[i - 1];
-                } else {
-                    langs[i] = langs[i + 1];
-                }
-            }
+    for (i, (kind, number)) in spans.iter().enumerate() {
+        if *kind == RawLang::Digit {
+            let left = i.checked_sub(1).map(|j| &spans[j]);
+            langs[i] = digit_language(left, number, spans.get(i + 1), default);
         }
     }
 
@@ -270,7 +352,7 @@ pub fn full_cjk(text: &str) -> String {
         .collect()
 }
 
-fn is_han(c: char) -> bool {
+pub(super) fn is_han(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
 }
 
@@ -321,9 +403,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mixed_clauses_preserve_japanese_quotes_and_chinese_context() {
+        let jieba = Jieba::new();
+        let check = |text, expected: &[(Lang, &str)]| {
+            let spans = get_spans(text, &jieba, Lang::Ja, false);
+            let actual: Vec<_> = spans.iter().map(|s| (s.lang, s.text.as_str())).collect();
+            assert_eq!(actual, expected, "{text}");
+        };
+        use Lang::{En, Ja, Zh};
+        check(
+            "他说「東京に行きます」然后走了.",
+            &[(Zh, "他说"), (Ja, "東京に行きます"), (Zh, "然后走了.")],
+        );
+        check(
+            "日本語で『你好世界』と言います.",
+            &[(Ja, "日本語で"), (Zh, "你好世界"), (Ja, "と言います.")],
+        );
+        check(
+            "佢話「ありがとう」,跟住講thank you.",
+            &[
+                (Zh, "佢話"),
+                (Ja, "ありがとう,"),
+                (Zh, "跟住講"),
+                (En, "thank you."),
+            ],
+        );
+        check(
+            "你好こんにちはHello",
+            &[(Zh, "你好"), (Ja, "こんにちは"), (En, "Hello")],
+        );
+        check(
+            "来年は東京,大阪に行きます.",
+            &[(Ja, "来年は東京,大阪に行きます.")],
+        );
+        check(
+            "今日はGPT-4.1と5Gを試す.",
+            &[
+                (Ja, "今日は"),
+                (En, "GPT-4.1"),
+                (Ja, "と"),
+                (En, "5 G"),
+                (Ja, "を試す."),
+            ],
+        );
+        assert_eq!(get_spans("你好,東京.", &jieba, Ja, true)[0].lang, Ja);
+    }
+
+    #[test]
     fn japanese_spans_keep_counters_and_route_english_words() {
         let jieba = Jieba::new();
-        let spans = get_spans("今日は GPT 3人に会います。", &jieba, true);
+        let spans = get_spans("今日は GPT 3人に会います。", &jieba, Lang::Ja, false);
         let contents: Vec<_> = spans
             .iter()
             .map(|span| (span.lang, span.text.trim()))
@@ -336,8 +465,14 @@ mod tests {
                 (Lang::Ja, "3人に会います。"),
             ]
         );
-        assert_eq!(get_spans("入口。", &jieba, true)[0].lang, Lang::Ja);
-        assert_eq!(get_spans("入口。", &jieba, false)[0].lang, Lang::Zh);
+        assert_eq!(
+            get_spans("入口。", &jieba, Lang::Ja, false)[0].lang,
+            Lang::Ja
+        );
+        assert_eq!(
+            get_spans("入口。", &jieba, Lang::Zh, false)[0].lang,
+            Lang::Zh
+        );
     }
 
     #[test]
@@ -350,7 +485,7 @@ mod tests {
     #[test]
     fn test_digit_before_zh_unit() {
         let jieba = Jieba::new();
-        let spans = get_spans("2024年", &jieba, false);
+        let spans = get_spans("2024年", &jieba, Lang::Zh, false);
         assert!(!spans.is_empty());
         assert_eq!(spans[0].lang, Lang::Zh);
     }
@@ -358,7 +493,7 @@ mod tests {
     #[test]
     fn test_preserves_space_after_comma() {
         let jieba = Jieba::new();
-        let spans = get_spans("了, 这是一个Test", &jieba, false);
+        let spans = get_spans("了, 这是一个Test", &jieba, Lang::Zh, false);
         let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
         assert!(
             combined.contains(", 这") || spans.iter().any(|s| s.text.contains(", 这")),
@@ -370,14 +505,14 @@ mod tests {
     #[test]
     fn test_mixed_zh_en() {
         let jieba = Jieba::new();
-        let spans = get_spans("你好hello世界", &jieba, false);
+        let spans = get_spans("你好hello世界", &jieba, Lang::Zh, false);
         assert!(spans.len() >= 2);
     }
 
     #[test]
     fn test_preserves_english_word_spaces() {
         let jieba = Jieba::new();
-        let spans = get_spans("Change, Do you like it?", &jieba, false);
+        let spans = get_spans("Change, Do you like it?", &jieba, Lang::Zh, false);
         let en_text: String = spans
             .iter()
             .filter(|s| s.lang == Lang::En)

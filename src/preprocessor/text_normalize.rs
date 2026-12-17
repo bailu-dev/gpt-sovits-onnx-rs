@@ -1,14 +1,19 @@
 // preprocessor/text_normalize.rs
 use once_cell::sync::Lazy;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashMap;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::preprocessor::{
+    en::normalize::expand_initials,
+    lang::Lang,
+    num::expand_zh,
     seg::replace_consecutive_punctuation,
     zh::number_normalization::{normalize_numbers, spoken_symbol},
 };
 
-fn normalize_width(text: &str) -> String {
+pub(super) fn normalize_width(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap(),
@@ -18,16 +23,71 @@ fn normalize_width(text: &str) -> String {
         .collect()
 }
 
+/// Remove thousands separators only when the entire run uses three-digit groups.
+pub(crate) fn normalize_digit_grouping(text: &str, lang: Lang) -> Cow<'_, str> {
+    static GROUPED: Lazy<Regex> = Lazy::new(|| Regex::new(r"[0-9]+(?:,[0-9]+)+").unwrap());
+    GROUPED.replace_all(text, |c: &regex::Captures| {
+        let mut groups = c[0].split(',');
+        if groups.next().unwrap().len() > 3 || !groups.all(|g| g.len() == 3) {
+            return c[0].to_owned();
+        }
+        let plain = c[0].replace(',', "");
+        let m = c.get(0).unwrap();
+        let after = &text[m.end()..];
+        // Grouping marks a quantity, even when a bare integer would be read
+        // digit by digit. Leave decimals, currency and units to their own rules.
+        if lang == Lang::Zh
+            && !text[..m.start()].ends_with(['$', '-', '.'])
+            && (after.is_empty()
+                || after.starts_with([',', '!', '?', ';', '。', '…'])
+                || after.starts_with('.') && !after[1..].starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return expand_zh(&plain);
+        }
+        plain
+    })
+}
+
 /// Normalize punctuation without losing the distinction between a question,
 /// an exclamation, an ellipsis and a period.
 pub fn text_normalize(text: &str) -> String {
     let text = normalize_width(text);
     let text = CLEANUP_REGEX.replace_all(&text, " ");
     let text = text
+        .replace('℃', "°C")
+        .replace('’', "'")
         .replace("...", "…")
         .replace('。', ".")
         .replace('、', ",");
-    replace_consecutive_punctuation(&text)
+    let text = normalize_latin_words(&text);
+    replace_consecutive_punctuation(&expand_initials(&text))
+}
+
+// The English tokenizer accepts ASCII letters. Fold accents within Latin
+// words only, leaving Japanese combining marks for the Japanese frontend.
+fn normalize_latin_words(text: &str) -> Cow<'_, str> {
+    static ACCENTED: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?:[\p{Latin}&&[^\x00-\x7F]]|[A-Za-z]\p{M})\p{M}*").unwrap());
+    static SYMBOLS: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?-u:\b)(?:C\+\+|[CF]#)|[a-zA-Z]+(?:&[a-zA-Z]+)+").unwrap());
+    let words = ACCENTED.replace_all(text, |c: &regex::Captures| {
+        c[0].nfd()
+            .filter(|&ch| !is_combining_mark(ch))
+            .collect::<String>()
+    });
+    if !words.contains(['+', '#', '&']) {
+        return words;
+    }
+    Cow::Owned(
+        SYMBOLS
+            .replace_all(&words, |c: &regex::Captures| match &c[0] {
+                "C++" => "C plus plus".to_owned(),
+                "C#" => "C sharp".to_owned(),
+                "F#" => "F sharp".to_owned(),
+                s => s.replace('&', " and "),
+            })
+            .into_owned(),
+    )
 }
 
 /// Chinese punctuation replacement after TextNormalizer (Python `replace_punctuation`).
@@ -54,7 +114,8 @@ static TRADITIONAL_TO_SIMPLIFIED: Lazy<HashMap<char, char>> = Lazy::new(|| {
 /// Mandarin normalization before Jieba, G2PW and BERT.
 pub fn text_normalize_zh(text: &str) -> String {
     let mut mandarin = String::with_capacity(text.len());
-    for c in normalize_width(text).chars() {
+    let text = normalize_width(text);
+    for c in normalize_digit_grouping(&text, Lang::Zh).chars() {
         if (c.is_whitespace() && c != '\n') || "《》【】<>{}()[]#&@“”^_|\\".contains(c) {
             continue;
         }
@@ -102,7 +163,7 @@ mod tests {
     fn question_marks_keep_sentence_boundaries() {
         let text = text_normalize("风凉吗？午饭吃了吗？我们走走吧。");
         assert_eq!(
-            super::super::seg::pre_seg_text(&text, false)
+            super::super::seg::pre_seg_text(&text, &jieba_rs::Jieba::empty())
                 .into_iter()
                 .map(|chunk| chunk.text)
                 .collect::<Vec<_>>(),

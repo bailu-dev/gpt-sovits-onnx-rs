@@ -181,7 +181,7 @@ impl TTSModel {
         enter_compute: impl Fn() -> Option<G> + Sync,
         mut emit: impl FnMut(WavSpec, Vec<f32>) -> bool + Send,
     ) -> Result<(), GSVError> {
-        use crate::preprocessor::{clean::infer_lang_en, seg::pre_seg_text};
+        use crate::preprocessor::seg::pre_seg_text;
 
         if !self.has_streaming_vits() {
             return Err(GSVError::from(
@@ -198,7 +198,7 @@ impl TTSModel {
             .as_ref()
             .ok_or_else(|| GSVError::from("Reference data not initialized"))?
             .clone();
-        let sentences = pre_seg_text(text, infer_lang_en(text));
+        let sentences = pre_seg_text(text, &self.text_processor.jieba);
         if lang.uses_japanese(text) {
             let Some(_compute) = enter_compute() else {
                 return Ok(());
@@ -328,13 +328,14 @@ impl TTSModel {
                         self.text_processor.get_phone_and_bert_for_line(
                             &sentence.text,
                             lang,
-                            sentence.line_has_kana,
+                            sentence.line_lang,
                         )
                     };
                     let (_, phones, bert) = match features {
                         Ok(features) => features,
                         Err(error)
-                            if sentence.line_has_kana || matches!(lang, LangId::Japanese) =>
+                            if sentence.line_lang == crate::Lang::Ja
+                                || matches!(lang, LangId::Japanese) =>
                         {
                             return Err(error.into());
                         }

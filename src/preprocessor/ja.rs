@@ -7,7 +7,9 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::seg::replace_consecutive_punctuation;
+use super::{
+    lang::Lang, seg::replace_consecutive_punctuation, text_normalize::normalize_digit_grouping,
+};
 
 static TEXT_PARTS: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"[a-z0-9\p{Han}\p{Hiragana}\p{Katakana}ー々]+|\S").unwrap());
@@ -102,7 +104,32 @@ impl Japanese {
 }
 
 pub(crate) fn normalize(text: &str) -> String {
+    static CLOCK: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?-u:\b)([01]?[0-9]|2[0-3]):([0-5][0-9])(?-u:\b)").unwrap());
+    static PRICE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\$([0-9]+(?:\.[0-9]+)?)").unwrap());
+    static DECIMAL: Lazy<Regex> = Lazy::new(|| Regex::new(r"([0-9]+)\.([0-9]+)").unwrap());
     let text = text.nfkc().collect::<String>().to_lowercase();
+    let text = normalize_digit_grouping(&text, Lang::Ja);
+    let text = CLOCK.replace_all(&text, |c: &regex::Captures| {
+        let hour = c[1].parse::<u8>().unwrap();
+        let minute = c[2].parse::<u8>().unwrap();
+        if minute == 0 {
+            format!("{hour}時")
+        } else {
+            format!("{hour}時{minute}分")
+        }
+    });
+    let text = PRICE.replace_all(&text, "${1}ドル");
+    // The label extractor sees punctuation as pauses. Speak decimal digits
+    // individually and keep the entire expression with the following counter.
+    let text = DECIMAL.replace_all(&text, |c: &regex::Captures| {
+        let digits = ["ゼロ", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+        let mut value = format!("{}点", &c[1]);
+        for digit in c[2].bytes() {
+            value.push_str(digits[(digit - b'0') as usize]);
+        }
+        value
+    });
     replace_consecutive_punctuation(&text.replace('%', "パーセント"))
 }
 
@@ -122,6 +149,17 @@ mod tests {
     #[test]
     fn normalize_preserves_halfwidth_voicing_and_long_vowels() {
         assert_eq!(normalize("ｽｰﾊﾟｰでﾊﾟﾝを買う｡"), "スーパーでパンを買う。");
+    }
+
+    #[test]
+    fn quantities_reach_the_label_extractor_with_their_units() {
+        assert_eq!(normalize("１２：３０に3人"), "12時30分に3人");
+        assert_eq!(normalize("値段は1,280円。"), "値段は1280円。");
+        assert_eq!(
+            normalize("今日は3.05%上昇。"),
+            "今日は3点ゼロ五パーセント上昇。"
+        );
+        assert_eq!(normalize("合計$3.50です。"), "合計3点五ゼロドルです。");
     }
 
     #[test]

@@ -26,8 +26,16 @@ static EOS_TOKEN: &str = "</s>";
 static BOS_TOKEN_ID: u32 = 0;
 static EOS_TOKEN_ID: u32 = 2;
 
-static TOKEN_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[a-zA-Z]+(?:'[a-zA-Z]+)?|\d+(?:\.\d+)?|[^\s\w]").unwrap());
+static TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i:\bwi-fi\b)|[a-zA-Z]+(?:'[a-zA-Z]+)?|\d+(?:\.\d+)?|[^\s\w]").unwrap()
+});
+
+// Use letter names for these exact spellings, even when CMU has a word or
+// a name under the same lowercase key.
+const LETTER_NAMES: &[&str] = &[
+    "A", "AE", "AI", "AR", "GB", "KB", "MB", "TB", "GPS", "HUD", "ID", "IO", "iOS", "IOS", "IP",
+    "IT", "LED", "OS", "UN", "US",
+];
 
 static HOMOGRAPHS: Lazy<HashMap<&'static str, Vec<&'static str>>> = Lazy::new(|| {
     let mut m = HashMap::new();
@@ -158,10 +166,10 @@ impl G2pEn {
             return Ok(v.to_owned());
         }
 
-        let tokens = tokenize_en(text);
+        let text = super::normalize::expand_initials(text);
         let mut phonemes = Vec::new();
-        for token in tokens {
-            phonemes.extend(self.g2p_token(&token)?);
+        for token in tokenize_en(&text) {
+            phonemes.extend(self.g2p_token(token)?);
         }
         Ok(phonemes)
     }
@@ -171,94 +179,95 @@ impl G2pEn {
             return Ok(vec![token.to_string()]);
         }
 
-        let lower = token.to_lowercase();
+        let lower = token.to_ascii_lowercase();
+        if let Some(phones) = dict::en_word_dict(token).or_else(|| dict::en_word_dict(&lower)) {
+            return Ok(phones.to_vec());
+        }
 
-        // Possessive 's (Python qryword)
-        if let Some(stem) = lower.strip_suffix("'s") {
-            if !stem.is_empty() {
-                let mut phones = self.g2p_token(stem)?;
-                if let Some(last) = phones.last().map(|s| s.as_str()) {
-                    if matches!(last, "P" | "T" | "K" | "F" | "TH" | "HH") {
-                        phones.push("S".to_string());
-                    } else if matches!(last, "S" | "Z" | "SH" | "ZH" | "CH" | "JH") {
-                        phones.extend(["AH0".to_string(), "Z".to_string()]);
-                    } else {
-                        phones.push("Z".to_string());
-                    }
+        // Keep the original case through possessives and initialism plurals.
+        let stem = token
+            .strip_suffix("'s")
+            .or_else(|| token.strip_suffix("'S"))
+            .or_else(|| token.strip_suffix('s').filter(|s| is_upper_run(s)));
+        if let Some(stem) = stem {
+            let mut phones = self.g2p_token(stem)?;
+            match phones.last().map(String::as_str) {
+                Some("P" | "T" | "K" | "F" | "TH" | "HH") => phones.push("S".into()),
+                Some("S" | "Z" | "SH" | "ZH" | "CH" | "JH") => {
+                    phones.extend(["AH0".into(), "Z".into()]);
                 }
-                return Ok(phones);
+                Some(_) => phones.push("Z".into()),
+                None => {}
             }
-        }
-
-        if let Some(v) = dict::en_word_dict(&lower) {
-            return Ok(v.to_owned());
-        }
-        if let Some(v) = dict::en_word_dict(token) {
-            return Ok(v.to_owned());
-        }
-
-        if let Some(phones) = homograph_phones(&lower) {
             return Ok(phones);
         }
 
-        if token.len() == 1 {
-            if token == "A" {
-                return Ok(vec!["EY1".to_string()]);
-            }
-            if let Some(phones) = self.arpabet.get_polyphone_str(&lower) {
-                return Ok(phones.iter().map(|&p| p.to_string()).collect());
-            }
+        if matches!(lower.as_str(), "wifi" | "wi-fi") {
+            return Ok(["W", "AY1", "F", "AY2"].map(String::from).to_vec());
+        }
+        if LETTER_NAMES.contains(&token)
+            || matches!(
+                lower.as_str(),
+                "imei" | "url" | "https" | "http" | "www" | "otp"
+            )
+        {
+            return Ok(self.spell(&lower));
+        }
+        if let Some(phones) = homograph_phones(&lower) {
+            return Ok(phones);
+        }
+        if let Some(phones) = self.arpabet.get_polyphone_str(&lower) {
+            return Ok(phones.iter().map(|&p| p.to_string()).collect());
         }
 
-        if lower.len() > 1 {
-            if let Some(phones) = self.arpabet.get_polyphone_str(&lower) {
-                return Ok(phones.iter().map(|&p| p.to_string()).collect());
-            }
+        // A word model tends to merge repeated letters (HTTP) or drop vowels (LLM).
+        // Keep known words like NASA and HELLO on the dictionary path above.
+        if is_upper_run(token)
+            && token.len() <= 6
+            && !matches!(token, "COVID" | "GIF" | "JSON" | "ONNX" | "VITS" | "XBOX")
+        {
+            return Ok(self.spell(&lower));
         }
 
-        // Hyphenated compound split
-        if lower.contains('-') {
-            let mut phones = Vec::new();
-            for part in lower.split('-') {
-                if part.is_empty() {
-                    continue;
-                }
-                phones.extend(self.g2p_token(part)?);
-            }
-            if !phones.is_empty() {
-                return Ok(phones);
-            }
+        // Split a capitalized suffix only after whole-word lookup (OpenAI, ChatGPT).
+        let base = token.trim_end_matches(|c: char| c.is_ascii_uppercase());
+        let suffix = &token[base.len()..];
+        if !base.is_empty() && suffix.len() >= 2 {
+            let mut phones = self.g2p_token(base)?;
+            phones.extend(self.g2p_token(suffix)?);
+            return Ok(phones);
         }
 
         if let Some(model) = &mut self.model {
             return model.get_phoneme(&lower);
         }
 
-        if lower.len() <= 3 {
-            let mut phones = Vec::new();
-            for c in lower.chars() {
-                let c_str = c.to_string();
-                if c == 'a' {
-                    phones.push("EY1".to_string());
-                } else if let Some(p) = self.arpabet.get_polyphone_str(&c_str) {
-                    phones.extend(p.iter().map(|&s| s.to_string()));
-                } else {
-                    phones.push(c_str);
-                }
-            }
-            return Ok(phones);
-        }
+        // Raw words are discarded by the phone filter. Keep unknown words audible
+        // when the optional English prediction model is absent.
+        Ok(self.spell(&lower))
+    }
 
-        Ok(vec![token.to_string()])
+    fn spell(&self, lower: &str) -> Vec<String> {
+        let mut phones = Vec::new();
+        for (index, letter) in lower.char_indices() {
+            if letter == 'a' {
+                phones.push("EY1".into());
+            } else if letter.is_ascii_alphabetic()
+                && let Some(name) = self.arpabet.get_polyphone_str(&lower[index..index + 1])
+            {
+                phones.extend(name.iter().map(|&p| p.to_owned()));
+            }
+        }
+        phones
     }
 }
 
-fn tokenize_en(text: &str) -> Vec<String> {
-    TOKEN_RE
-        .find_iter(text)
-        .map(|m| m.as_str().to_string())
-        .filter(|t| !t.chars().all(|c| c.is_whitespace()))
-        .collect()
+fn is_upper_run(token: &str) -> bool {
+    token.len() >= 2 && token.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+fn tokenize_en(text: &str) -> impl Iterator<Item = &str> {
+    TOKEN_RE.find_iter(text).map(|m| m.as_str())
 }
 
 fn homograph_phones(word: &str) -> Option<Vec<String>> {
@@ -273,9 +282,7 @@ mod tests {
 
     #[test]
     fn test_tokenize_en() {
-        let tokens = tokenize_en("hello, world");
-        assert!(tokens.contains(&"hello".to_string()));
-        assert!(tokens.contains(&",".to_string()));
+        assert!(tokenize_en("hello, world").eq(["hello", ",", "world"]));
     }
 
     #[test]
@@ -289,5 +296,61 @@ mod tests {
         let mut g2p = G2pEn::new(None::<&str>).unwrap();
         let phones = g2p.g2p("cat's").unwrap();
         assert!(!phones.is_empty());
+    }
+
+    #[test]
+    fn case_distinguishes_initials_from_words() {
+        let mut g = G2pEn::new(None::<&str>).unwrap();
+        assert_eq!(g.g2p("AI").unwrap(), ["EY1", "AY1"]);
+        assert_eq!(g.g2p("IT").unwrap(), ["AY1", "T", "IY1"]);
+        assert_eq!(g.g2p("US").unwrap(), ["Y", "UW1", "EH1", "S"]);
+        assert_eq!(
+            g.g2p("It is us").unwrap(),
+            ["IH1", "T", "IH1", "Z", "AH1", "S"]
+        );
+        assert_eq!(g.g2p("A a").unwrap(), ["EY1", "AH0"]);
+        for word in [
+            "HELLO", "WORLD", "CAT", "NO", "NASA", "NATO", "WiFi", "iPhone",
+        ] {
+            assert_eq!(
+                g.g2p(word).unwrap(),
+                g.g2p(&word.to_ascii_lowercase()).unwrap(),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn initials_survive_suffixes_punctuation_and_compounds() {
+        check_initials(G2pEn::new(None::<&str>).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires an English model directory via GSV_TEST_G2P_EN"]
+    fn initials_take_priority_over_model_prediction() {
+        let dir = std::env::var_os("GSV_TEST_G2P_EN").unwrap();
+        check_initials(G2pEn::new(Some(dir)).unwrap());
+    }
+
+    fn check_initials(mut g: G2pEn) {
+        for (input, spoken) in [
+            ("U.S. team", "U S team"),
+            ("U.S.A.", "U S A."),
+            ("OpenAI's", "open A I's"),
+            ("ChatGPT", "chat G P T"),
+            ("iOS", "I O S"),
+            ("HTTP", "H T T P"),
+            ("LLM", "L L M"),
+            ("AIGC", "A I G C"),
+            ("GPUs", "G P U's"),
+            ("AI, AR and OS!", "A I, A R and O S!"),
+        ] {
+            assert_eq!(g.g2p(input).unwrap(), g.g2p(spoken).unwrap(), "{input}");
+        }
+        for name in ["Wi-Fi", "WiFi", "WIFI", "wi-fi"] {
+            assert_eq!(g.g2p(name).unwrap(), ["W", "AY1", "F", "AY2"]);
+        }
+        assert_eq!(g.g2p("AI's").unwrap(), ["EY1", "AY1", "Z"]);
+        assert_eq!(g.g2p("US's").unwrap(), ["Y", "UW1", "EH1", "S", "AH0", "Z"]);
     }
 }

@@ -8,11 +8,24 @@ pub(crate) fn contains_kana(text: &str) -> bool {
     KANA.is_match(text)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Zh,
     En,
     Ja,
+}
+
+impl Lang {
+    /// Carry the original line's language across sentence and clause breaks.
+    pub(crate) fn for_line(line: &str) -> Self {
+        if contains_kana(line) {
+            Self::Ja
+        } else if super::clean::infer_lang_en(line) {
+            Self::En
+        } else {
+            Self::Zh
+        }
+    }
 }
 
 impl Default for Lang {

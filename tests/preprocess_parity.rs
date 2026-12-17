@@ -254,6 +254,166 @@ fn preprocess_golden_mixed() {
 }
 
 #[test]
+fn embedded_english_preserves_letter_names_and_explicit_pauses() {
+    // 你好 + A I + 世界 + period, with a BERT row for each phone.
+    assert_golden(
+        "你好ＡＩ世界",
+        1,
+        &[227, 167, 158, 119, 42, 22, 251, 214, 221, 194, 3],
+    );
+    assert_golden(
+        "你好A，世界",
+        1,
+        &[3, 227, 167, 158, 119, 42, 1, 251, 214, 221, 194, 3],
+    );
+}
+
+#[test]
+fn mixed_pronunciations_match_explicit_readings() {
+    let mut tp = make_processor();
+    for (input, spoken) in [
+        ("他在U.S.工作。", "他在U S工作。"),
+        ("去café喝杯latte。", "去cafe喝杯latte。"),
+        (
+            "学习C++和C#，做R&D。",
+            "学习C plus plus和C sharp，做R and D。",
+        ),
+        ("配备512GB内存。", "配备五百一十二G B内存。"),
+        ("下载速度100MB/s。", "下载速度每秒一百M B。"),
+        ("软件版本v2.1.3。", "软件版本v two point one point three。"),
+        ("ID为A007。", "ID为A zero zero seven。"),
+        ("价格为$1,200.50。", "价格为一千二百点五零美元。"),
+        ("U.S. team members", "U S team members"),
+        ("这是OpenAI’s API。", "这是open A I's A P I。"),
+        ("请问ChatGPT怎么用？", "请问chat G P T怎么用？"),
+        ("It’s ready, isn’t it?", "It's ready, isn't it?"),
+        (
+            "下载v2最新版本，支持5G网络。",
+            "下载v two最新版本，支持five G网络。",
+        ),
+        (
+            "升级到USB3.0最新标准。",
+            "升级到USB three point zero最新标准。",
+        ),
+        (
+            "请用GPT-4帮我处理这个请求。",
+            "请用G P T four帮我处理这个请求。",
+        ),
+        ("我买了CPU2个。", "我买了CPU两个。"),
+        ("Windows2024年发布。", "Windows二零二四年发布。"),
+        ("限重MAX2kg。", "限重MAX两千克。"),
+    ] {
+        let actual = tp.get_phone_and_bert(input, LangId::Auto).unwrap();
+        let expected = tp.get_phone_and_bert(spoken, LangId::Auto).unwrap();
+        assert_eq!(actual.len(), 1, "{input}");
+        assert_eq!(expected.len(), 1, "{spoken}");
+        assert_eq!(actual[0].1, expected[0].1, "{input}");
+        assert_eq!(actual[0].1.len(), actual[0].2.nrows(), "{input}");
+    }
+}
+
+#[test]
+fn number_readings_survive_chunking_and_language_switches() {
+    let mut tp = make_processor();
+    for (input, reading) in [
+        ("2台", ".两台."),
+        ("5G", "five G."),
+        ("1st", ". first."),
+        ("3.14 is pi.", "three point one four is pi."),
+        ("2.5小时后用GPT-4o。", "二点五小时后用GPT four o."),
+        (
+            "现在就用 Windows 11 试试看这个新功能。",
+            "现在就用Windows eleven 试试看这个新功能.",
+        ),
+        ("请用API调用1,000次。", "请用API调用一千次."),
+        (
+            "第2次调用API花了123ms。",
+            "第二次调用API花了一百二十三毫秒.",
+        ),
+        ("请支付1,299.99元。", "请支付一千二百九十九点九九元."),
+        ("会员价是$19.99。", "会员价是十九点九九美元."),
+        (
+            "CPU占用90% GPU占用20%。",
+            "CPU占用百分之九十GPU占用百分之二十.",
+        ),
+        (
+            "下载v2.0.1，输入A007。",
+            "下载v two point zero point one,输入A zero zero seven.",
+        ),
+        ("温度是-3°C，-2℃。", "温度是零下三度,零下二度."),
+        ("延迟是12.00ms。", "延迟是十二点零零毫秒."),
+        (
+            "这台电脑有16GB内存，CPU频率是3.5GHz。",
+            "这台电脑有十六GB内存,CPU频率是三点五吉赫兹.",
+        ),
+        (
+            "Use 16GB of RAM at 2.4GHz.",
+            "Use sixteen gigabytes of RAM at two point four gigahertz.",
+        ),
+    ] {
+        let chunks = tp.get_phone_and_bert(input, LangId::Auto).unwrap();
+        assert_eq!(chunks.len(), 1, "{input}");
+        let (text, ids, bert) = &chunks[0];
+        assert_eq!(text, reading, "{input}");
+        assert_eq!(ids.len(), bert.nrows(), "{input}");
+    }
+}
+
+#[test]
+fn long_mixed_clauses_preserve_the_spoken_sequence() {
+    let mut tp = make_processor();
+    let input = concat!(
+        "请先检查电脑上的 Wi-Fi 信号是否稳定，",
+        "打开 Windows 11 的设置页面并确认还有16GB内存，",
+        "Please enter the code A007 and click the blue button，",
+        "确认订单金额是1,299.99元并保存到本地文件夹，",
+        "然后通知我们的技术团队这次升级已经成功。"
+    );
+    let (text, phones, _) = tp.get_phone_and_bert_whole(input, LangId::Auto).unwrap();
+    let chunks = tp.get_phone_and_bert(input, LangId::Auto).unwrap();
+    assert!(chunks.len() > 1);
+    assert!(
+        chunks
+            .iter()
+            .all(|(_, ids, bert)| ids.len() == bert.nrows())
+    );
+    assert_eq!(
+        chunks.iter().map(|c| c.0.as_str()).collect::<String>(),
+        text
+    );
+    assert_eq!(
+        chunks.into_iter().flat_map(|c| c.1).collect::<Vec<_>>(),
+        phones
+    );
+}
+
+#[test]
+fn numeric_clauses_keep_the_language_of_their_line() {
+    let mut tp = make_processor();
+    let chunks = tp
+        .get_phone_and_bert("Enter code: 007.\n请输入验证码：007。", LangId::Auto)
+        .unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(chunks[1].0, "zero zero seven.");
+    assert_eq!(chunks[3].0.trim_start_matches('.'), "零零七.");
+}
+
+#[test]
+fn cantonese_with_english_keeps_counters_and_dictionary_alignment() {
+    let mut tp = make_processor();
+    for (input, reading) in [
+        ("今日買咗2部iPhone 15。", "今日買咗兩部iPhone fifteen。"),
+        ("我哋年卅晚用AI。", "我哋年卅晚用A I。"),
+    ] {
+        let chunks = tp.get_phone_and_bert(input, LangId::AutoYue).unwrap();
+        let expected = tp.get_phone_and_bert(reading, LangId::AutoYue).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].1, expected[0].1);
+        assert_eq!(chunks[0].1.len(), chunks[0].2.nrows());
+    }
+}
+
+#[test]
 fn preprocess_golden_sp2_silence() {
     assert_golden(
         "你好￥世界",
@@ -413,4 +573,90 @@ fn preprocess_preserves_mixed_language_spaces() {
         "should not insert space before embedded English, got {:?}",
         norm
     );
+}
+
+#[test]
+fn mandarin_phrase_boundaries_follow_explicit_pauses() {
+    let mut tp = make_processor();
+    for (input, explicit) in [
+        (
+            "首先请打开 Settings 页面，点击 Save Changes 完成设置。",
+            "首先请打开，Settings，页面，点击，Save Changes，完成设置。",
+        ),
+        (
+            "等到屏幕显示Please enter the pairing code以后继续。",
+            "等到屏幕显示，Please enter the pairing code，以后继续。",
+        ),
+        (
+            "请访问https://example.com/pair?code=007。",
+            "请访问，H T T P S colon double slash example dot com slash pair question mark code equals zero zero seven。",
+        ),
+        (
+            "设备的 IMEI 是 490154203237518，配对码是 482-019。",
+            "设备的，I M E I，是四九零，一五四，二零三，二三七，五一八，配对码是四八二，零一九。",
+        ),
+    ] {
+        let actual = tp.get_phone_and_bert(input, LangId::Auto).unwrap();
+        // Use the whole reading so an explicit comma after three characters
+        // does not also request the sentence splitter's short-opening padding.
+        let (_, expected, _) = tp.get_phone_and_bert_whole(explicit, LangId::Auto).unwrap();
+        assert_eq!(actual.len(), 1, "{input}");
+        assert_eq!(actual[0].1, expected, "{input}");
+        assert_eq!(actual[0].1.len(), actual[0].2.nrows());
+    }
+}
+
+#[test]
+fn code_context_survives_colons_and_mixed_sentence_boundaries() {
+    let mut tp = make_processor();
+    let input = "请核对配对码：482-019。Pair code: 482-019. The PIN is 1234.";
+    let chunks = tp.get_phone_and_bert(input, LangId::Auto).unwrap();
+    assert_eq!(chunks.len(), 5);
+    assert_eq!(chunks[1].0, "四八二,零一九.");
+    assert_eq!(chunks[3].0, "four eight two, zero one nine.");
+    assert_eq!(chunks[4].0, "The PIN is one two three four.");
+    assert!(
+        chunks
+            .iter()
+            .all(|(_, ids, bert)| ids.len() == bert.nrows())
+    );
+}
+
+#[test]
+fn equations_match_spoken_words_in_both_languages() {
+    let mut tp = make_processor();
+    for (input, spoken) in [
+        ("中文算式１２＋３＝１５。", "中文算式十二加三等于十五。"),
+        ("请计算12/3=4。", "请计算十二除以三等于四。"),
+        (
+            "先计算3/4+1/4=1。Next, 2^3 = 8.",
+            "先计算四分之三加四分之一等于一。Next, two cubed equals eight.",
+        ),
+        (
+            "The sum is 3/4 + 1/4 = 1.",
+            "The sum is three quarters plus one quarter equals one.",
+        ),
+        (
+            "请看公式x²+y²=z²。",
+            "请看公式X的二次方加Y的二次方等于Z的二次方。",
+        ),
+        (
+            "Check -2.5 × 4 = -10.",
+            "Check negative two point five times four equals negative ten.",
+        ),
+        (
+            "We know x + 2 ≤ 10.",
+            "We know X plus two is less than or equal to ten.",
+        ),
+        ("这里有√16=4。", "这里有根号十六等于四。"),
+    ] {
+        let actual = tp.get_phone_and_bert(input, LangId::Auto).unwrap();
+        let expected = tp.get_phone_and_bert(spoken, LangId::Auto).unwrap();
+        assert_eq!(actual.len(), expected.len(), "{input}");
+        for ((text, ids, bert), (words, spoken_ids, _)) in actual.iter().zip(&expected) {
+            assert_eq!(text, words, "{input}");
+            assert_eq!(ids, spoken_ids, "{input}");
+            assert_eq!(bert.nrows(), ids.len(), "{input}");
+        }
+    }
 }

@@ -4,11 +4,11 @@ use anyhow::Result;
 use log::warn;
 
 use crate::preprocessor::{
-    en::{EnSentence, EnWord, g2p_en::G2pEn, normalize::text_normalize_en},
+    en::{g2p_en::G2pEn, normalize::text_normalize_en},
     ja::{self, Japanese},
     lang::{Lang, LangId},
-    lang_segment::LangSpan,
-    phoneme_finalize::{finalize_span_zh, phones_to_ids},
+    lang_segment::{LangSpan, is_han},
+    phoneme_finalize::{english::finalize_english, finalize_span_zh, phones_to_ids},
     text_normalize::text_normalize_zh,
     zh::{ZhMode, ZhSentence, g2pw::G2PW},
 };
@@ -35,7 +35,10 @@ pub fn g2p_spans(
     deps: &mut G2pDeps<'_>,
 ) -> Result<Vec<SpanResult>> {
     let mut results = Vec::new();
-    for span in spans {
+    let english_only = spans
+        .iter()
+        .all(|span| span.lang == Lang::En || !span.text.chars().any(char::is_alphanumeric));
+    for (i, span) in spans.iter().enumerate() {
         let normalized = match span.lang {
             Lang::Zh => text_normalize_zh(&span.text),
             Lang::En => text_normalize_en(&span.text),
@@ -69,21 +72,24 @@ pub fn g2p_spans(
                 });
             }
             Lang::En => {
-                let mut en = EnSentence {
-                    text: vec![EnWord::Word(normalized.clone())],
-                    ..Default::default()
+                let mut phonemes = match deps.g2p_en.g2p(&normalized) {
+                    Ok(phones) => phones,
+                    Err(e) => {
+                        warn!("English G2P failed for '{}': {}", span.text, e);
+                        continue;
+                    }
                 };
-                if let Err(e) = en.g2p_from_normalized(deps.g2p_en, &normalized) {
-                    warn!("English G2P failed for '{}': {}", span.text, e);
-                    continue;
+                if matches!(lang_id, LangId::Auto) && !english_only {
+                    separate_phrase(&mut phonemes, &normalized, spans, i);
                 }
-                if en.phone_ids.is_empty() {
+                let (phone_ids, word2ph) = finalize_english(phonemes, english_only);
+                if phone_ids.is_empty() {
                     continue;
                 }
                 results.push(SpanResult {
-                    text: en.get_text_string(),
-                    word2ph: en.word2ph,
-                    phone_ids: en.phone_ids,
+                    text: normalized,
+                    word2ph,
+                    phone_ids,
                     lang: Lang::En,
                 });
             }
@@ -101,4 +107,36 @@ pub fn g2p_spans(
         }
     }
     Ok(results)
+}
+
+// Use the model's comma phone at Mandarin phrase boundaries. This keeps the
+// English word endings audible without a separate inference call or PCM gap.
+fn separate_phrase(phones: &mut Vec<String>, text: &str, spans: &[LangSpan], i: usize) {
+    let prev = i.checked_sub(1).map(|j| &spans[j]);
+    let next = spans.get(i + 1);
+    let spaced = prev.is_some_and(|s| s.text.ends_with(' ')) || spans[i].text.ends_with(' ');
+    let label = spaced && text.bytes().filter(u8::is_ascii_lowercase).count() >= 6;
+    let phrase = text
+        .split_whitespace()
+        .filter(|w| w.bytes().filter(u8::is_ascii_lowercase).nth(1).is_some())
+        .nth(1)
+        .is_some();
+    let initials = text.trim_end_matches([' ', ',', '.', '?', '!']);
+    if !(phrase
+        || label
+        || initials.eq_ignore_ascii_case("imei")
+        || initials.eq_ignore_ascii_case("url"))
+    {
+        return;
+    }
+    if prev.is_some_and(|s| s.lang == Lang::Zh && s.text.trim_end().ends_with(is_han))
+        && text.trim_start().starts_with(char::is_alphanumeric)
+    {
+        phones.insert(0, ",".into());
+    }
+    if next.is_some_and(|s| s.lang == Lang::Zh && s.text.starts_with(is_han))
+        && text.trim_end().ends_with(char::is_alphanumeric)
+    {
+        phones.push(",".into());
+    }
 }
