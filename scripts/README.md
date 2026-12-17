@@ -107,6 +107,46 @@ ROOT=models/gpt-sovits
 把 demo 的 `--model-path` 指向所选目录，配合 `--stream` 使用。
 [Mac M4 Pro 的实测结果](../doc/perf_record.md)包含热机延迟、启动成本和峰值内存。
 
+## 增量流式推理
+
+`incremental` 从 Bailu v2Pro quality 句内流式包一次生成完整的 CPU 推理目录。
+它展开 Q8 文本投影，精简 GPT 预填充，共享两个解码图的 FP32 权重，并拆出每句话的
+SoVITS 条件计算。输入也可使用已生成的 windowed 或 compact 流式目录。
+在项目根目录运行，输出路径使用新目录。
+
+```bash
+export PYTHONPATH="$PWD:$PWD/gpt-sovits-upstream/GPT_SoVITS"
+PYTHON=gpt-sovits-upstream/.venv/bin/python
+ROOT=models/gpt-sovits
+OUT="$ROOT/v2pro-incremental-stream"
+"$PYTHON" scripts/optimize_streaming_cpu.py "$ROOT/v2pro-quality-stream" "$OUT" --profile incremental
+"$PYTHON" scripts/validate_bundle.py --bundle-dir "$OUT" --expect-v2pro --expect-streaming
+cargo run --release --example gpt_sovits_demo -- --model-path "$OUT" \
+  --stream --block-tokens 8 --decoder-threads 2 --seed 42 --temperature 0.6 \
+  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --text '好的，我来看看。等一下，我把结果发给你。' --output target/incremental.wav
+```
+
+部署时复制整个目录，包括 `t2s_shared.data`、`vits_condition.onnx` 和 `vits_ref.onnx`。
+Rust 根据 VITS 图输入自动选择执行路径。每句第一次解码时，渲染线程提前计算文本和说话人特征，
+后续各块借用相同的 20 个张量。句末或取消时释放缓存。普通流式模型继续使用原有路径。
+[性能和一致性验证](../doc/t2s_cpu.md#integrated-streaming-results)
+
+## 压缩 T2S 流式包
+
+使用[窗口化 VITS 包](../doc/windowed_vits_cpu.md)生成独立目录。脚本校验 24 层注意力掩码，
+精简预填充计算，并让两个解码图共用相同的 FP32 权重。部署时将 `t2s_shared.data`
+和两个解码图放在同一目录。`--prefill-only` 单独精简预填充，`--share-only` 单独共享权重。
+
+```bash
+PYTHON=gpt-sovits-upstream/.venv/bin/python
+ROOT=models/gpt-sovits
+"$PYTHON" scripts/optimize_t2s_cpu.py "$ROOT/v2pro-windowed-stream" "$ROOT/v2pro-compact-stream"
+"$PYTHON" scripts/validate_bundle.py --bundle-dir "$ROOT/v2pro-compact-stream" --expect-v2pro --expect-streaming
+```
+
+[实测报告](../doc/t2s_cpu.md)包含首包延迟、解码量化对照和 SoVITS 缓存实验。
+
 ## Android CPU 低延迟导出
 
 `mobile` 是 Android CPU 部署配置。`05_export.sh` 默认输出浮点图，传入 `--quant`

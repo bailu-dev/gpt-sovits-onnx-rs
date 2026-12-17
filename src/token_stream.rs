@@ -1,4 +1,4 @@
-use crate::vocoder::{GENERATOR_HALO_FRAMES, empty_flow_history};
+use crate::vocoder::{GENERATOR_HALO_FRAMES, SentenceCondition, empty_flow_history};
 use crate::{
     GSVError, LangId, PostprocessParams, SamplingParams, TTSModel, VITS_FRAMES_PER_TOKEN,
     VITS_UPSAMPLE_RATE, vits_output_samples,
@@ -14,6 +14,11 @@ const MIN_BLOCK_TOKENS: usize = 8;
 const MIN_STREAM_PHONES: usize = 24;
 const MIN_OPENING_PHONES: usize = 12;
 const MAX_BLOCK_TOKENS: usize = 128;
+
+enum RenderJob {
+    Prepare(Arc<[i64]>),
+    Audio(Render),
+}
 
 struct Render {
     phones: Arc<[i64]>,
@@ -77,6 +82,7 @@ impl PlaybackProgress {
 
 #[derive(Default)]
 struct PrefixAudio {
+    condition: SentenceCondition,
     emitted: usize,
     overlap: Vec<f32>,
 }
@@ -213,28 +219,35 @@ impl TTSModel {
         let playback = Mutex::new(PlaybackProgress::default());
         let playback = &playback;
         let result = std::thread::scope(|scope| {
-            let (sender, receiver) = sync_channel::<Render>(1);
+            let (sender, receiver) = sync_channel::<RenderJob>(1);
             let reference = &reference;
             let cancelled = &cancelled;
             let enter_compute = &enter_compute;
+            let prepare_condition = vocoder.has_sentence_condition();
             let renderer = &mut vocoder;
             let worker = scope.spawn(move || {
                 let mut output = PrefixAudio::default();
                 let mut history = renderer.supports_latent_history().then(empty_flow_history);
-                for Render {
-                    phones,
-                    tokens,
-                    start_token,
-                    new_tokens,
-                    final_chunk,
-                    pause_samples,
-                } in receiver
-                {
+                for job in receiver {
                     if cancelled() {
                         break;
                     }
                     let Some(compute) = enter_compute() else {
                         break;
+                    };
+                    let Render {
+                        phones,
+                        tokens,
+                        start_token,
+                        new_tokens,
+                        final_chunk,
+                        pause_samples,
+                    } = match job {
+                        RenderJob::Prepare(phones) => {
+                            output.condition = renderer.prepare_sentence(&phones, reference)?;
+                            continue;
+                        }
+                        RenderJob::Audio(render) => render,
                     };
                     let render_started = Instant::now();
                     let length = tokens.len();
@@ -287,6 +300,7 @@ impl TTSModel {
                             reference,
                             start_frame,
                             [left, right],
+                            &mut output.condition,
                         )?;
                         (audio, window_start + start_frame + left)
                     };
@@ -350,6 +364,7 @@ impl TTSModel {
                     let mut block_tokens = options.block_tokens;
                     let mut next_preview = block_tokens + LOOKAHEAD_TOKENS;
                     let mut sent_preview = false;
+                    let mut prepare = prepare_condition;
                     let mut committed_tokens = 0usize;
                     let result = self.synthesize_semantic_with_progress(
                         &bert,
@@ -360,6 +375,12 @@ impl TTSModel {
                         |tokens, final_chunk| {
                             if cancelled() {
                                 return false;
+                            }
+                            // Start after prefill, while T2S decodes the first block.
+                            // A busy renderer can fill the cache on its first audio job.
+                            if prepare {
+                                prepare = false;
+                                let _ = sender.try_send(RenderJob::Prepare(phones.clone()));
                             }
                             if final_chunk && !sent_preview {
                                 return true;
@@ -396,14 +417,14 @@ impl TTSModel {
                             let new_tokens = committed_tokens - previous;
                             submitted_tokens += new_tokens;
                             sender
-                                .send(Render {
+                                .send(RenderJob::Audio(Render {
                                     phones: phones.clone(),
                                     tokens: tokens[start_token..token_end].to_vec(),
                                     start_token,
                                     new_tokens,
                                     final_chunk,
                                     pause_samples,
-                                })
+                                }))
                                 .is_ok()
                         },
                     )?;
@@ -414,14 +435,14 @@ impl TTSModel {
                         let new_tokens = semantic.len();
                         submitted_tokens += new_tokens;
                         if sender
-                            .send(Render {
+                            .send(RenderJob::Audio(Render {
                                 phones,
                                 tokens: semantic.into_raw_vec_and_offset().0,
                                 start_token: 0,
                                 new_tokens,
                                 final_chunk: true,
                                 pause_samples,
-                            })
+                            }))
                             .is_err()
                         {
                             return Ok(());
@@ -450,6 +471,59 @@ impl TTSModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires GSV_TEST_BUNDLE with incremental v2Pro streaming"]
+    fn conditioning_lives_for_one_sentence_and_resets_on_cancellation() -> Result<(), GSVError> {
+        let path = std::path::PathBuf::from(std::env::var_os("GSV_TEST_BUNDLE").unwrap());
+        let mut model = TTSModel::from_bundle_lazy_reference(&path)?;
+        model.process_reference_sync(
+            std::path::Path::new("doc/audio/bailu-09.wav"),
+            include_str!("../doc/audio/bailu-09.txt").trim(),
+            LangId::Auto,
+        )?;
+        let reference = model.encode_reference()?;
+        let run = |model: &mut TTSModel, text: &str, cancel: bool| -> Result<usize, GSVError> {
+            let mut chunks = 0;
+            model.synthesize_token_chunks_sync(
+                text,
+                crate::InferParams {
+                    seed: Some(42),
+                    temperature: 0.6,
+                    ..Default::default()
+                }
+                .to_sampling_params(),
+                LangId::Auto,
+                PostprocessParams::default(),
+                TokenStreamOptions {
+                    block_tokens: 8,
+                    vits_left_context_tokens: None,
+                },
+                || false,
+                |_, pcm| {
+                    assert!(!pcm.is_empty() && pcm.iter().all(|x| x.is_finite()));
+                    chunks += 1;
+                    !cancel
+                },
+            )?;
+            Ok(chunks)
+        };
+        assert_eq!(
+            run(&mut model, "我会把这件事记下来，明天提醒你。", true)?,
+            1
+        );
+        assert_eq!(model.sovits.as_ref().unwrap().condition_runs, 1);
+        model.restore_reference(&reference)?;
+        assert!(
+            run(
+                &mut model,
+                "好的，我来看看。等一下，我把结果发给你。",
+                false
+            )? > 2
+        );
+        assert_eq!(model.sovits.as_ref().unwrap().condition_runs, 3);
+        Ok(())
+    }
 
     #[test]
     fn short_preview_applies_only_to_the_opening_at_minimum_block_size() {

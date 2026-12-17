@@ -6,6 +6,7 @@ from pathlib import Path
 import onnx
 from onnx import TensorProto, helper
 
+from vits_condition import CONDITION, DYNAMIC, PREFIX
 from vits_dynamic import validate_split_reference, validate_vits_interface, validate_vits_masks
 
 
@@ -105,6 +106,23 @@ def validate_qnn(bundle, reference):
             raise ValueError(f"missing or empty QNN EPContext binary: {binary}")
 
 
+def validate_condition(reference, condition, decoder):
+    interface(reference, {"ref_audio", "sv_emb"}, {"ge"})
+    names = {v.name for v in condition.graph.output}
+    if len(names) != 20 or not all(name.startswith(PREFIX) for name in names):
+        raise ValueError("expected 20 VITS conditioning outputs")
+    source = interface(condition, {"text_seq", "ge"}, names)
+    target = interface(decoder, {*DYNAMIC, *names}, {"audio"})
+    if source["ge"] != reference.graph.output[0].type:
+        raise ValueError("VITS reference and conditioning graphs disagree on ge")
+    for name in names:
+        if source[name] != target[name] or source[name].tensor_type.elem_type != TensorProto.FLOAT:
+            raise ValueError(f"VITS conditioning mismatch for {name}")
+    for key, shape in (("stream_start_frame", [1]), ("stream_trim_frames", [2])):
+        if target[key] != helper.make_tensor_type_proto(TensorProto.INT64, shape):
+            raise ValueError(f"unexpected VITS input {key}")
+
+
 def validate_bundle(bundle, expect_pro, expect_streaming, expect_ordinary, expect_qnn):
     for name in BASE_MODELS:
         if name != "vits.onnx":
@@ -116,7 +134,8 @@ def validate_bundle(bundle, expect_pro, expect_streaming, expect_ordinary, expec
         raise ValueError("expected a VITS graph with stream_start_frame")
     if streaming and (expect_ordinary or expect_qnn):
         raise ValueError("expected an ordinary CPU VITS graph")
-    pro = "sv_emb" in inputs or "ge" in inputs
+    cached = any(name.startswith(PREFIX) for name in inputs)
+    pro = "sv_emb" in inputs or "ge" in inputs or cached
     if expect_pro and not pro:
         raise ValueError("expected a v2Pro or v2ProPlus VITS interface")
     if pro:
@@ -124,7 +143,10 @@ def validate_bundle(bundle, expect_pro, expect_streaming, expect_ordinary, expec
 
     reference = None
     reference_path = bundle / "vits_ref.onnx"
-    if "ge" in inputs:
+    if cached:
+        reference = checked_model(reference_path, load_external_data=True)
+        validate_condition(reference, checked_model(bundle / CONDITION), model)
+    elif "ge" in inputs:
         reference = checked_model(reference_path, load_external_data=True)
         validate_split_reference(reference, model)
     else:

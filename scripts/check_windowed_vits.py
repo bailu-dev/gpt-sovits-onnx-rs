@@ -10,6 +10,8 @@ import numpy as np
 import onnx
 import onnxruntime as ort
 
+from vits_condition import CONDITION, PREFIX
+
 
 def session(path):
     model = onnx.load(path)
@@ -39,25 +41,41 @@ def compare(source, target, cases, output):
     optimized, other_name = session(target)
     if noise_name != other_name:
         raise ValueError("expected matching VITS noise nodes")
+    baseline_trim = any(v.name == "stream_trim_frames" for v in baseline.get_inputs())
+    condition = None
+    if any(v.name.startswith(PREFIX) for v in optimized.get_inputs()):
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 8
+        condition = ort.InferenceSession(str(target.with_name(CONDITION)), options,
+                                         providers=["CPUExecutionProvider"])
     rng = np.random.default_rng(678)
     writer = csv.writer(output)
     writer.writerow(["segment", "tokens", "start_frame", "left", "right", "samples",
                      "rms_error", "max_error", "full_ms", "window_ms"])
     for index, entry in enumerate(cases):
         tokens = entry["pred_semantic"]
+        sentence = {
+            "ge": np.asarray(entry["ge"], np.float32).reshape(entry["ge_shape"]),
+            "text_seq": np.asarray([entry["text_seq"]], np.int64),
+        }
+        cached = sentence
+        if condition is not None:
+            names = [v.name for v in condition.get_outputs()]
+            cached = dict(zip(names, condition.run(None, sentence), strict=True))
         for length, start, left, right in windows(len(tokens)):
             feeds = {
-                "ge": np.asarray(entry["ge"], np.float32).reshape(entry["ge_shape"]),
-                "text_seq": np.asarray([entry["text_seq"]], np.int64),
                 "pred_semantic": np.asarray([[tokens[:length]]], np.int64),
                 "stream_start_frame": np.array([start], np.int64),
                 noise_name: rng.standard_normal((1, 192, length * 2), dtype=np.float32),
             }
+            original = {**sentence, **feeds}
+            if baseline_trim:
+                original["stream_trim_frames"] = np.zeros(2, np.int64)
             begin = perf_counter()
-            full, = baseline.run(None, feeds)
+            full, = baseline.run(None, original)
             middle = perf_counter()
             feeds["stream_trim_frames"] = np.array([left, right], np.int64)
-            crop, = optimized.run(None, feeds)
+            crop, = optimized.run(None, {**cached, **feeds})
             end = perf_counter()
             expected = full[left * 640:len(full) - right * 640]
             np.testing.assert_allclose(crop, expected, rtol=1e-4, atol=1e-5, equal_nan=False)

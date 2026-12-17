@@ -35,6 +35,11 @@ Use the recording and transcript together to try the quick start below.
   G2PW, and T2S, and apply CPU graph fusions at export time. The `mobile`
   profile can use INT4 weights for the per-token projections.
   [Export and quantization settings (Chinese)](scripts/README.md#android-cpu-低延迟导出)
+- **Incremental CPU streaming.** The [incremental export](scripts/README.md#增量流式推理)
+  simplifies GPT prefill, shares FP32 weights between the two decoders, and
+  prepares text and speaker features once per sentence alongside GPT decoding.
+  The Rust loader detects the new VITS inputs automatically.
+  [M4 Pro results and verification](doc/t2s_cpu.md#integrated-streaming-results)
 - **Reusable reference features.** A separate VITS graph extracts reference
   conditioning. Utterances in the same voice can share the conditioning
   vector and semantic prompt. Hosts can save and restore these features across

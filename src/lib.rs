@@ -208,6 +208,7 @@ impl TTSModel {
     /// Use an ordinary graph for [`Self::synthesize_sync`] or a graph with
     /// `stream_start_frame` for [`Self::synthesize_token_chunks_sync`].
     /// A decoder with cached `ge` loads `vits_ref.onnx` from the same directory.
+    /// Incremental bundles also load `vits_condition.onnx` for sentence features.
     /// The BERT, Chinese G2P, and English G2P paths are optional.
     /// Japanese synthesis loads `g2p_ja/` beside the SoVITS graph on first use.
     pub fn new<P: AsRef<Path>>(
@@ -287,8 +288,8 @@ impl TTSModel {
             t2s_kv_io_names(num_layers);
 
         let sovits_path = sovits_path.as_ref();
-        let sovits = create_onnx_cpu_session(sovits_path)?;
-        let vits_reference = if sovits.inputs().iter().any(|input| input.name() == "ge") {
+        let sovits = Vocoder::load(sovits_path)?;
+        let vits_reference = if sovits.uses_reference_features() {
             if sv_path.is_none() {
                 return Err(GSVError::from("Split SoVITS requires an SV model"));
             }
@@ -315,7 +316,7 @@ impl TTSModel {
                 BertModel::new(bert_path)?,
             )?
             .with_japanese_dictionary(sovits_path.with_file_name("g2p_ja")),
-            sovits: Some(Vocoder::new(sovits)),
+            sovits: Some(sovits),
             reference_paths,
             reference_sessions,
             t2s_fs_decoder: create_onnx_cpu_session(t2s_fs_decoder_path)?,

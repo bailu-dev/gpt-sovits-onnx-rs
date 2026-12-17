@@ -29,6 +29,9 @@ GPT-SoVITS ONNX RS 是 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) 的�
   逐 token 解码复用缓冲区。导出工具可对 BERT、G2PW 和 T2S 采用不同的量化配置，并将适合
   CPU 的图融合提前到导出阶段。`mobile` 可用 INT4 权重减轻逐 token 投影的开销。
   [导出与量化配置](scripts/README.md#android-cpu-低延迟导出)
+- **增量流式推理。** [incremental 导出](scripts/README.md#增量流式推理)精简 GPT 预填充，
+  让两个解码图共用 FP32 权重，并在 GPT 解码期间为每句话预先计算一次文本和说话人特征。
+  Rust 自动识别新模型。[M4 Pro 实测](doc/t2s_cpu.md#integrated-streaming-results)
 - **复用参考音计算。** 将 VITS 的参考音条件提取拆成独立图。同一音色的多次合成复用其
   条件向量和语义提示，宿主也可以跨模型实例保存和恢复这些特征。
 - **在一句话内部并行生成 PCM。** 流式 VITS 接收帧偏移，渲染当前波形块及拼接所需的上下文，

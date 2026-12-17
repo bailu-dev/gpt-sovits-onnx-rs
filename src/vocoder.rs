@@ -3,10 +3,21 @@ use crate::{
     vits_output_samples,
 };
 use ndarray::{Array3, ArrayD, ArrayView2, Ix3, arr1};
-use ort::{inputs, session::Session, value::TensorRef};
+use ort::{
+    inputs,
+    session::Session,
+    value::{DynValue, TensorRef},
+};
+
+/// Owned ORT outputs for one sentence, borrowed by every render of that prefix.
+#[derive(Default)]
+pub(crate) struct SentenceCondition(Vec<(String, DynValue)>);
 
 pub(crate) struct Vocoder {
     cpu: Session,
+    condition: Option<Session>,
+    #[cfg(test)]
+    pub(crate) condition_runs: usize,
     stream_tail: bool,
     pub(crate) windowed: bool,
     latent_history: bool,
@@ -21,7 +32,8 @@ pub(crate) fn empty_flow_history() -> Array3<f32> {
 }
 
 impl Vocoder {
-    pub(crate) fn new(cpu: Session) -> Self {
+    pub(crate) fn load(path: &std::path::Path) -> Result<Self, GSVError> {
+        let cpu = crate::create_onnx_cpu_session(path)?;
         let stream_tail = cpu
             .inputs()
             .iter()
@@ -34,14 +46,89 @@ impl Vocoder {
             .inputs()
             .iter()
             .any(|input| input.name() == "stream_trim_frames");
-        Self {
+        let cached = cpu
+            .inputs()
+            .iter()
+            .filter(|i| i.name().starts_with("vits_cond_"))
+            .count();
+        let condition = if cached > 0 {
+            let session =
+                crate::create_onnx_cpu_session(path.with_file_name("vits_condition.onnx"))?;
+            if !windowed
+                || !stream_tail
+                || latent_history
+                || session.inputs().len() != 2
+                || !["text_seq", "ge"]
+                    .iter()
+                    .all(|name| session.inputs().iter().any(|i| i.name() == *name))
+                || session.outputs().len() != cached
+                || session.outputs().iter().any(|output| {
+                    !cpu.inputs().iter().any(|input| {
+                        input.name().starts_with("vits_cond_")
+                            && input.name() == output.name()
+                            && input.dtype().tensor_type() == output.dtype().tensor_type()
+                            && input.dtype().tensor_shape() == output.dtype().tensor_shape()
+                    })
+                })
+            {
+                return Err(GSVError::from(
+                    "VITS sentence conditioning and decoder disagree",
+                ));
+            }
+            Some(session)
+        } else {
+            None
+        };
+        Ok(Self {
             cpu,
+            condition,
+            #[cfg(test)]
+            condition_runs: 0,
             windowed,
             stream_tail,
             latent_history,
             #[cfg(target_os = "android")]
             htp: None,
+        })
+    }
+
+    pub(crate) fn uses_reference_features(&self) -> bool {
+        self.condition.is_some() || self.cpu.inputs().iter().any(|i| i.name() == "ge")
+    }
+
+    pub(crate) fn has_sentence_condition(&self) -> bool {
+        self.condition.is_some()
+    }
+
+    pub(crate) fn prepare_sentence(
+        &mut self,
+        phones: &[i64],
+        reference: &ReferenceData,
+    ) -> Result<SentenceCondition, GSVError> {
+        let Some(condition) = self.condition.as_mut() else {
+            return Ok(SentenceCondition::default());
+        };
+        let VitsReference::Features(ge) = &reference.vits else {
+            return Err(GSVError::from(
+                "VITS conditioning requires reference features",
+            ));
+        };
+        let started = std::time::Instant::now();
+        let text = ArrayView2::from_shape((1, phones.len()), phones)?;
+        let outputs = condition.run(inputs![
+            "text_seq" => TensorRef::from_array_view(text)?,
+            "ge" => TensorRef::from_array_view(ge)?,
+        ])?;
+        #[cfg(test)]
+        {
+            self.condition_runs += 1;
         }
+        let values = outputs
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
+        log::debug!("SoVITS sentence conditioning time: {:?}", started.elapsed());
+        Ok(SentenceCondition(values))
     }
 
     #[cfg(target_os = "android")]
@@ -139,7 +226,14 @@ impl Vocoder {
         reference: &ReferenceData,
         start_frame: usize,
     ) -> Result<Vec<f32>, GSVError> {
-        self.render_window(text_seq, pred_semantic, reference, start_frame, [0, 0])
+        self.render_window(
+            text_seq,
+            pred_semantic,
+            reference,
+            start_frame,
+            [0, 0],
+            &mut SentenceCondition::default(),
+        )
     }
 
     pub(crate) fn render_window(
@@ -149,6 +243,7 @@ impl Vocoder {
         reference: &ReferenceData,
         start_frame: usize,
         trim: [usize; 2],
+        sentence: &mut SentenceCondition,
     ) -> Result<Vec<f32>, GSVError> {
         if self.latent_history {
             if start_frame != 0 {
@@ -165,11 +260,22 @@ impl Vocoder {
                 &mut empty_flow_history(),
             );
         }
+        if self.has_sentence_condition() && sentence.0.is_empty() {
+            *sentence = self.prepare_sentence(text_seq, reference)?;
+        }
         let text_seq = ArrayView2::from_shape((1, text_seq.len()), text_seq)?;
         let semantic_len = pred_semantic.shape()[2];
         let started = std::time::Instant::now();
         let frame = arr1(&[start_frame as i64]);
         let mut feeds = match (&reference.vits, &reference.sv_emb) {
+            (VitsReference::Features(_), _) if self.has_sentence_condition() => {
+                let mut feeds =
+                    inputs!["pred_semantic" => TensorRef::from_array_view(pred_semantic)?];
+                for (name, value) in &sentence.0 {
+                    feeds.push((name.as_str().into(), value.into()));
+                }
+                feeds
+            }
             (VitsReference::Features(ge), _) => inputs![
                 "text_seq" => TensorRef::from_array_view(text_seq)?,
                 "pred_semantic" => TensorRef::from_array_view(pred_semantic)?,

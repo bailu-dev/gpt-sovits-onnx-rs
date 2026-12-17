@@ -71,6 +71,32 @@ def optimize_text(model, *, expand):
     return count
 
 
+def incremental(source, staged, scratch):
+    from optimize_t2s_cpu import DATA, PREFILL, simplify_prefill, write_decoders
+    from vits_condition import CONDITION, split_condition
+
+    if (source / DATA).is_file():
+        # A share-only bundle still needs the prefill pass. Preserve external
+        # references when editing the graph so both sessions keep sharing.
+        prefill = onnx.load(source / PREFILL, load_external_data=False)
+        if any(n.op_type == "IsNaN" for n in prefill.graph.node):
+            simplify_prefill(prefill.graph)
+            (staged / PREFILL).write_bytes(prefill.SerializeToString())
+    else:
+        count = write_decoders(source, staged)
+        print(f"T2S shared {count} matrices", flush=True)
+    model = onnx.load(source / "vits.onnx")
+    if not any(v.name == "stream_trim_frames" for v in model.graph.input):
+        import torch
+        from export_windowed_vits import replace_generator
+
+        torch.set_num_threads(4)
+        replace_generator(model, scratch)
+    condition, decoder = split_condition(model)
+    onnx.save(condition, staged / CONDITION)
+    onnx.save(decoder, staged / "vits.onnx")
+
+
 def build(source: Path, target: Path, profile: str):
     source = source.resolve(strict=True)
     target = target.resolve()
@@ -82,11 +108,17 @@ def build(source: Path, target: Path, profile: str):
         shutil.copytree(source, staged)
         for filename in ("bert.onnx", "g2pW.onnx"):
             model = onnx.load(source / filename)
-            count = optimize_text(model, expand=profile == "expanded")
+            if profile == "incremental" and not any(
+                    n.op_type == "MatMulNBits" for n in model.graph.node):
+                del model
+                continue
+            count = optimize_text(model, expand=profile != "mixed")
             onnx.save(model, staged / filename)
             del model
             print(f"{filename}: {count} projections", flush=True)
-        if profile == "mixed":
+        if profile == "incremental":
+            incremental(source, staged, Path(directory))
+        elif profile == "mixed":
             from step_decoder import quantize_step_decoder
 
             step = "t2s_s_decoder.onnx"
@@ -100,7 +132,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
-    parser.add_argument("--profile", choices=("expanded", "mixed"), default="expanded",
-                        help="FP32 text projections or experimental INT8 text and INT4 T2S step")
+    parser.add_argument("--profile", choices=("expanded", "mixed", "incremental"), default="expanded",
+                        help="expanded text, mixed quantization, or incremental FP32 streaming")
     args = parser.parse_args()
     build(args.source, args.target, args.profile)
