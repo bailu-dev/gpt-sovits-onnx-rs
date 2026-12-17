@@ -12,6 +12,7 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 use std::{fs::File, path::Path};
@@ -231,6 +232,7 @@ impl TTSModel {
             g2p_en_path,
             sv_path,
             false,
+            None,
         )
     }
 
@@ -245,6 +247,7 @@ impl TTSModel {
         g2p_en_path: Option<P>,
         sv_path: Option<P>,
         lazy_reference: bool,
+        decoder_threads: Option<NonZeroUsize>,
     ) -> Result<Self, GSVError> {
         info!("Initializing TTSModel with ONNX sessions");
         info!("use cpu cores: {:?}", BIG_CORES.as_slice());
@@ -272,7 +275,10 @@ impl TTSModel {
             sample_format: hound::SampleFormat::Float,
         };
 
-        let t2s_s_decoder = create_onnx_cpu_session(t2s_s_decoder_path)?;
+        let t2s_s_decoder = onnx_builder::create_onnx_cpu_session_with_threads(
+            t2s_s_decoder_path,
+            decoder_threads,
+        )?;
         let t2s_shared_layout = CacheLayout::from_decoder(&t2s_s_decoder)?;
         let num_layers = t2s_num_layers_from_session(&t2s_s_decoder);
         info!("T2S decoder num_layers: {}", num_layers);
@@ -327,15 +333,29 @@ impl TTSModel {
 
     /// Load the standard ONNX files from the supplied model directory.
     pub fn from_bundle(root: &Path) -> Result<Self, GSVError> {
-        Self::load_bundle(root, false)
+        Self::load_bundle(root, false, None)
     }
 
     /// Open synthesis sessions. Reference sessions are scoped to preprocessing a cache miss.
     pub fn from_bundle_lazy_reference(root: &Path) -> Result<Self, GSVError> {
-        Self::load_bundle(root, true)
+        Self::load_bundle(root, true, None)
     }
 
-    fn load_bundle(root: &Path, lazy_reference: bool) -> Result<Self, GSVError> {
+    /// Load a bundle with an independent thread count for the per-token T2S
+    /// decoder. A smaller pool can leave more CPU time for concurrent VITS.
+    #[cfg(not(feature = "shared-ort-pool"))]
+    pub fn from_bundle_with_decoder_threads(
+        root: &Path,
+        threads: NonZeroUsize,
+    ) -> Result<Self, GSVError> {
+        Self::load_bundle(root, false, Some(threads))
+    }
+
+    fn load_bundle(
+        root: &Path,
+        lazy_reference: bool,
+        decoder_threads: Option<NonZeroUsize>,
+    ) -> Result<Self, GSVError> {
         let sv = root.join("sv.onnx");
         Self::with_reference_loading(
             root.join("vits.onnx"),
@@ -348,6 +368,7 @@ impl TTSModel {
             Some(root.join("g2p_en")),
             sv.is_file().then_some(sv),
             lazy_reference,
+            decoder_threads,
         )
     }
 

@@ -43,6 +43,13 @@ pub fn configure_onnx_sessions(options: OnnxSessionOptions) -> Result<(), &'stat
 /// must initialize an ORT environment with a global thread pool first.
 /// Existing callers retain independent pools unless they opt into the feature.
 pub fn create_onnx_cpu_session<P: AsRef<Path>>(path: P) -> Result<Session, GSVError> {
+    create_onnx_cpu_session_with_threads(path, None)
+}
+
+pub(crate) fn create_onnx_cpu_session_with_threads(
+    path: impl AsRef<Path>,
+    threads: Option<std::num::NonZeroUsize>,
+) -> Result<Session, GSVError> {
     let options = SESSION_OPTIONS.get_or_init(OnnxSessionOptions::default);
     let builder = Session::builder()?
         .with_execution_providers([CPU::default().with_arena_allocator(true).build()])?
@@ -52,10 +59,13 @@ pub fn create_onnx_cpu_session<P: AsRef<Path>>(path: P) -> Result<Session, GSVEr
         .with_intra_op_spinning(options.spinning)?
         .with_inter_op_spinning(options.spinning)?;
     #[cfg(feature = "shared-ort-pool")]
-    let mut builder = builder;
+    let mut builder = {
+        debug_assert!(threads.is_none());
+        builder
+    };
     #[cfg(not(feature = "shared-ort-pool"))]
     let mut builder = builder
-        .with_intra_threads(BIG_CORES.len())?
+        .with_intra_threads(threads.map_or_else(|| BIG_CORES.len(), |n| n.get()))?
         .with_independent_thread_pool()?;
     Ok(builder.commit_from_file(path)?)
 }

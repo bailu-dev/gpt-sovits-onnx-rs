@@ -2,7 +2,7 @@ use clap::{Parser, ValueEnum};
 use gpt_sovits_onnx_rs::*;
 use hound::{WavSpec, WavWriter};
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
@@ -44,6 +44,10 @@ struct Args {
     /// First adaptive block in semantic tokens.
     #[arg(long, default_value_t = 8)]
     block_tokens: usize,
+    /// Intra-op threads for the per-token T2S decoder only.
+    #[cfg(not(feature = "shared-ort-pool"))]
+    #[arg(long)]
+    decoder_threads: Option<NonZeroUsize>,
     /// Android ONNX Runtime shared library. Defaults to libonnxruntime.so.
     #[cfg(target_os = "android")]
     #[arg(long)]
@@ -145,12 +149,17 @@ fn resolve_infer_params(args: &Args) -> Result<InferParams, GSVError> {
     Ok(params)
 }
 
-fn create_model(assets_dir: &Path) -> Result<TTSModel, GSVError> {
+fn create_model(args: &Args) -> Result<TTSModel, GSVError> {
+    let assets_dir = &args.model_path;
     if !assets_dir.exists() {
         return Err(GSVError::FileNotFound(format!(
             "Assets directory not found: {:?}",
             assets_dir
         )));
+    }
+    #[cfg(not(feature = "shared-ort-pool"))]
+    if let Some(threads) = args.decoder_threads {
+        return TTSModel::from_bundle_with_decoder_threads(assets_dir, threads);
     }
     TTSModel::from_bundle(assets_dir)
 }
@@ -189,6 +198,7 @@ fn run_inference(
         let mut samples = Vec::new();
         let mut first_ms = 0.0;
         let mut playback_end = 0.0_f64;
+        let mut min_margin_ms = f64::INFINITY;
         let mut underruns = 0;
         let mut chunks = 0;
         let mut receive = |format: WavSpec, chunk: Vec<f32>| {
@@ -199,8 +209,11 @@ fn run_inference(
             if chunks == 0 {
                 first_ms = now_ms;
                 spec = Some(format);
-            } else if now_ms > playback_end {
-                underruns += 1;
+            } else {
+                min_margin_ms = min_margin_ms.min(playback_end - now_ms);
+                if now_ms > playback_end {
+                    underruns += 1;
+                }
             }
             playback_end = playback_end.max(now_ms)
                 + 1000.0 * chunk.len() as f64 / f64::from(format.sample_rate);
@@ -236,8 +249,13 @@ fn run_inference(
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         let spec = spec.ok_or_else(|| GSVError::from("Synthesis returned no PCM"))?;
         let duration_ms = 1000.0 * samples.len() as f64 / f64::from(spec.sample_rate);
+        let margin = if chunks > 1 {
+            format!(" min_margin_ms={min_margin_ms:.2}")
+        } else {
+            String::new()
+        };
         println!(
-            "run={} chunks={chunks} ttfa_ms={first_ms:.2} synthesis_ms={elapsed:.2} audio_ms={duration_ms:.2} rtf={:.4} simulated_underruns={underruns}",
+            "run={} chunks={chunks} ttfa_ms={first_ms:.2} synthesis_ms={elapsed:.2} audio_ms={duration_ms:.2} rtf={:.4} simulated_underruns={underruns}{margin}",
             i + 1,
             elapsed / duration_ms,
         );
@@ -294,8 +312,18 @@ fn main() -> Result<(), GSVError> {
     #[cfg(target_os = "android")]
     init_android_ort(&args)?;
 
-    let mut model = create_model(&args.model_path)?;
+    let loading = Instant::now();
+    let mut model = create_model(&args)?;
+    let loaded = loading.elapsed();
     model.process_reference_sync(&args.ref_audio, &args.ref_text, args.ref_lang.into())?;
+
+    let ready = loading.elapsed();
+    println!(
+        "model_load_ms={:.2} reference_ms={:.2} ready_ms={:.2}",
+        loaded.as_secs_f64() * 1000.0,
+        (ready - loaded).as_secs_f64() * 1000.0,
+        ready.as_secs_f64() * 1000.0,
+    );
 
     if let Some(path) = &args.dump_qnn_inputs {
         let inputs = model.qnn_calibration_inputs(&args.text, infer.to_sampling_params(), lang)?;

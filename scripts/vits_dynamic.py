@@ -90,6 +90,13 @@ def validate_vits_interface(model, inputs):
     outputs = {"audio"}
     if "stream_start_frame" in actual:
         expected.add("stream_start_frame")
+        if "stream_trim_frames" in actual:
+            tensor = actual["stream_trim_frames"].type.tensor_type
+            if ("ge" not in inputs or "stream_latent_history" in actual
+                    or tensor.elem_type != onnx.TensorProto.INT64
+                    or [d.dim_value for d in tensor.shape.dim] != [2]):
+                raise ValueError("expected stream_trim_frames int64[2] with cached ge")
+            expected.add("stream_trim_frames")
         if "stream_latent_history" in actual or "stream_commit_frames" in actual:
             if "ge" not in inputs:
                 raise ValueError("VITS latent history requires cached ge")

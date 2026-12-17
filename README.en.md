@@ -62,6 +62,12 @@ multi-sentence test, the S25 Ultra generated 72 seconds of speech at an RTF of
 skipped words, so split long passages into sentences.
 [Benchmark setup, full results, and historical x86-64 data](doc/perf_record.md)
 
+For low latency on an M4 Pro, try `--stream --block-tokens 8 --decoder-threads 2`.
+The last flag sets the pool size for the per-token T2S decoder. Other sessions
+keep their default pools. In a separate [Bailu quality-bundle test](doc/perf_record.md),
+median warm TTFA fell from 295 to 238 ms across 32 paired requests. Short replies
+can take longer to finish because they now use several VITS calls.
+
 ## Supported features
 
 | Feature | Support |

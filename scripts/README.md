@@ -83,6 +83,30 @@ v2Pro 和 v2ProPlus 可以用 `vits_dynamic.py --split-reference-dir` 将 VITS �
 `--shared-kv` 为 T2S 逐 token 解码启用可复用的 KV 缓冲区。运行时通过
 `past_length` 输入识别共享布局，并按长句需要扩容。[CPU 优化实测](../doc/perf_record.md#cpu-优化)
 
+## 从现有 quality 流式包优化桌面 CPU
+
+`optimize_streaming_cpu.py` 直接转换带对称 Q8 文本投影的 v2Pro 流式包。
+每个输出目录都是独立模型包，沿用源包的 VITS、参考音图、词典和采样配置。
+导出使用项目现有的 Python 环境。各次导出使用新目录。
+
+```bash
+PYTHON=gpt-sovits-upstream/.venv/bin/python
+ROOT=models/gpt-sovits
+"$PYTHON" scripts/optimize_streaming_cpu.py "$ROOT/v2pro-quality-stream" \
+  "$ROOT/v2pro-expanded-stream" --profile expanded
+"$PYTHON" scripts/optimize_streaming_cpu.py "$ROOT/v2pro-quality-stream" \
+  "$ROOT/v2pro-mixed-stream" --profile mixed
+```
+
+- `expanded` 将 BERT 和 G2PW 的分块 Q8 权重按原缩放系数展开为 FP32 矩阵，
+  用 MatMul 和可选的 Add 表达投影。展开保留的是已量化权重的数值。
+  适合重视语义一致性且内存充裕的常驻进程。
+- `mixed` 允许文本图使用 INT8 激活内核，并将 T2S 逐 token 解码的大矩阵投影
+  量化为 INT4，保留 FP32 词表输出层。该实验配置改变采样轨迹，适合先做音质评估。
+
+把 demo 的 `--model-path` 指向所选目录，配合 `--stream` 使用。
+[Mac M4 Pro 的实测结果](../doc/perf_record.md)包含热机延迟、启动成本和峰值内存。
+
 ## Android CPU 低延迟导出
 
 `mobile` 是 Android CPU 部署配置。`05_export.sh` 默认输出浮点图，传入 `--quant`

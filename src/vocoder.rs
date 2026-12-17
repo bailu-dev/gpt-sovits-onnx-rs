@@ -8,6 +8,7 @@ use ort::{inputs, session::Session, value::TensorRef};
 pub(crate) struct Vocoder {
     cpu: Session,
     stream_tail: bool,
+    pub(crate) windowed: bool,
     latent_history: bool,
     #[cfg(target_os = "android")]
     pub(crate) htp: Option<qnn::QnnVocoder>,
@@ -29,8 +30,13 @@ impl Vocoder {
             .inputs()
             .iter()
             .any(|input| input.name() == "stream_latent_history");
+        let windowed = cpu
+            .inputs()
+            .iter()
+            .any(|input| input.name() == "stream_trim_frames");
         Self {
             cpu,
+            windowed,
             stream_tail,
             latent_history,
             #[cfg(target_os = "android")]
@@ -133,6 +139,17 @@ impl Vocoder {
         reference: &ReferenceData,
         start_frame: usize,
     ) -> Result<Vec<f32>, GSVError> {
+        self.render_window(text_seq, pred_semantic, reference, start_frame, [0, 0])
+    }
+
+    pub(crate) fn render_window(
+        &mut self,
+        text_seq: &[i64],
+        pred_semantic: &ArrayD<i64>,
+        reference: &ReferenceData,
+        start_frame: usize,
+        trim: [usize; 2],
+    ) -> Result<Vec<f32>, GSVError> {
         if self.latent_history {
             if start_frame != 0 {
                 return Err(GSVError::from(
@@ -176,6 +193,13 @@ impl Vocoder {
                 TensorRef::from_array_view(frame.view())?.into(),
             ));
         }
+        let trim_frames = arr1(&[trim[0] as i64, trim[1] as i64]);
+        if self.windowed {
+            feeds.push((
+                "stream_trim_frames".into(),
+                TensorRef::from_array_view(trim_frames.view())?.into(),
+            ));
+        }
         let outputs = self.cpu.run(feeds)?;
         log::debug!("SoVITS all time: {:?}", started.elapsed());
         let mut audio = outputs["audio"]
@@ -183,10 +207,13 @@ impl Vocoder {
             .into_owned()
             .into_raw_vec_and_offset()
             .0;
-        Self::finish_pcm(
-            &mut audio,
-            vits_output_samples(semantic_len) - start_frame * crate::VITS_UPSAMPLE_RATE,
-        );
+        let expected = vits_output_samples(semantic_len)
+            .checked_sub((start_frame + trim[0] + trim[1]) * VITS_UPSAMPLE_RATE)
+            .ok_or_else(|| GSVError::from("invalid VITS output interval"))?;
+        if self.windowed && audio.len() != expected {
+            return Err(GSVError::from("unexpected windowed VITS PCM length"));
+        }
+        Self::finish_pcm(&mut audio, expected);
         Ok(audio)
     }
 

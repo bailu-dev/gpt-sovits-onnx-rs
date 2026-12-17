@@ -444,6 +444,20 @@ class Generator(torch.nn.Module):
         super(Generator, self).__init__()
         self.num_kernels = len(resblock_kernel_sizes)
         self.num_upsamples = len(upsample_rates)
+        self.rates = tuple(upsample_rates)
+        self.stream_halos = None
+        if resblock == "1" and all(k % 2 for k in resblock_kernel_sizes):
+            # Each residual branch has a dilated and a plain conv per pair.
+            radius = max((k // 2) * (sum(d) + len(d))
+                         for k, d in zip(resblock_kernel_sizes, resblock_dilation_sizes))
+            # Work backwards from conv_post. At a stage boundary retain enough
+            # samples for every downstream path, including upsampler padding.
+            halo = 3
+            halos = []
+            for rate, kernel in reversed(list(zip(upsample_rates, upsample_kernel_sizes))):
+                halos.append(halo)
+                halo = math.ceil((halo + radius + (kernel - rate) // 2) / rate)
+            self.stream_halos = tuple(reversed(halos))
         self.conv_pre = Conv1d(initial_channel, upsample_initial_channel, 7, 1, padding=3)
         resblock = modules.ResBlock1 if resblock == "1" else modules.ResBlock2
 
@@ -473,7 +487,12 @@ class Generator(torch.nn.Module):
         if gin_channels != 0:
             self.cond = nn.Conv1d(gin_channels, upsample_initial_channel, 1)
 
-    def forward(self, x, g: Optional[torch.Tensor] = None):
+    def forward(self, x, g: Optional[torch.Tensor] = None, stream_trim_frames=None):
+        # Each entry is the number of latent frames outside the requested PCM
+        # interval, on the left and right respectively.
+        trim = stream_trim_frames
+        if trim is not None and self.stream_halos is None:
+            raise ValueError("windowed export requires odd-kernel ResBlock1")
         x = self.conv_pre(x)
         if g is not None:
             x = x + self.cond(g)
@@ -488,8 +507,17 @@ class Generator(torch.nn.Module):
                 else:
                     xs += self.resblocks[i * self.num_kernels + j](x)
             x = xs / self.num_kernels
+            if trim is not None:
+                trim = trim * self.rates[i]
+                # The first two boundaries recover most of the redundant work.
+                if i < 2:
+                    cut = (trim - self.stream_halos[i]).clamp_min(0)
+                    x = x[..., cut[0]:x.size(-1) - cut[1]]
+                    trim = trim - cut
         x = F.leaky_relu(x)
         x = self.conv_post(x)
+        if trim is not None:
+            x = x[..., trim[0]:x.size(-1) - trim[1]]
         x = torch.tanh(x)
 
         return x

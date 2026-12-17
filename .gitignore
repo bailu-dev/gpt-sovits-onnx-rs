@@ -11,3 +11,5 @@ MNN*
 onnx_build/
 gpt-sovits-upstream/
 scripts/reports/
+
+/models/gpt-sovits/

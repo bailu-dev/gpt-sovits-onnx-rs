@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 const LOOKAHEAD_TOKENS: usize = 6;
 const OVERLAP_TOKENS: usize = 2;
+const MIN_BLOCK_TOKENS: usize = 8;
 const MIN_STREAM_PHONES: usize = 24;
+const MIN_OPENING_PHONES: usize = 12;
 const MAX_BLOCK_TOKENS: usize = 128;
 
 struct Render {
@@ -22,24 +24,22 @@ struct Render {
     pause_samples: usize,
 }
 
+#[derive(Default)]
 struct PlaybackProgress {
     playback_end: Option<Instant>,
-    last_output: Instant,
+    last_output: Option<Instant>,
     seconds_per_token: Option<f64>,
     completed_tokens: usize,
 }
 
 impl PlaybackProgress {
-    fn new(now: Instant) -> Self {
-        Self {
-            playback_end: None,
-            last_output: now,
-            seconds_per_token: None,
-            completed_tokens: 0,
-        }
-    }
-
     fn next_block(&self, now: Instant, minimum: usize, previous: usize, submitted: usize) -> usize {
+        let maximum = (previous * 3).div_ceil(2).min(MAX_BLOCK_TOKENS);
+        // While the first render is in flight, let the decoder fill a larger
+        // second block. Recheck on every token as soon as playback starts.
+        if self.playback_end.is_none() && submitted == previous {
+            return maximum;
+        }
         let (Some(end), Some(cost)) = (self.playback_end, self.seconds_per_token) else {
             return minimum;
         };
@@ -47,12 +47,12 @@ impl PlaybackProgress {
         let slack = end.saturating_duration_since(now).as_secs_f64();
         let budget = ((slack - 0.1).max(0.0) / (1.25 * cost)) as usize;
         let pending = submitted.saturating_sub(self.completed_tokens);
-        let maximum = (previous * 3).div_ceil(2).min(MAX_BLOCK_TOKENS);
         budget.saturating_sub(pending).clamp(minimum, maximum)
     }
 
     fn observe(
         &mut self,
+        render_started: Instant,
         now: Instant,
         samples: usize,
         sample_rate: u32,
@@ -64,10 +64,13 @@ impl PlaybackProgress {
         self.playback_end = Some(end + duration);
         // A final chunk can be a short tail or a whole short sentence.
         if !final_chunk {
-            let cost = (now - self.last_output).as_secs_f64() / new_tokens as f64;
+            // Text features and prefill only delay the first callback. Base
+            // the initial estimate on VITS, then use callback intervals.
+            let cost = (now - self.last_output.unwrap_or(render_started)).as_secs_f64()
+                / new_tokens as f64;
             self.seconds_per_token = Some(cost.max(self.seconds_per_token.unwrap_or(0.0) * 0.8));
         }
-        self.last_output = now;
+        self.last_output = Some(now);
         self.completed_tokens += new_tokens;
     }
 }
@@ -83,15 +86,12 @@ impl PrefixAudio {
         &mut self,
         audio: &[f32],
         start_frame: usize,
-        final_chunk: bool,
+        lookahead_tokens: usize,
     ) -> Result<Vec<f32>, GSVError> {
         let offset = start_frame * VITS_UPSAMPLE_RATE;
-        let lookahead_samples = vits_output_samples(LOOKAHEAD_TOKENS);
-        let end = if final_chunk {
-            audio.len()
-        } else {
-            audio.len().saturating_sub(lookahead_samples)
-        };
+        let end = audio
+            .len()
+            .saturating_sub(vits_output_samples(lookahead_tokens));
         let mut chunk = audio
             .get(self.emitted.saturating_sub(offset)..end)
             .ok_or_else(|| GSVError::from("VITS prefix ended before the emitted PCM"))?
@@ -120,9 +120,19 @@ impl PrefixAudio {
 #[derive(Clone, Copy)]
 pub struct TokenStreamOptions {
     /// Number of semantic tokens in the first block and the minimum subsequent block.
+    /// Eight tokens also enables previews for openings with 12–23 phones.
     pub block_tokens: usize,
     /// Bound the VITS encoder history on each chunk. The lookahead is separate.
     pub vits_left_context_tokens: Option<usize>,
+}
+
+impl TokenStreamOptions {
+    fn stream_sentence(self, phones: usize, opening: bool) -> bool {
+        // A short first reply benefits from an early preview. Later short
+        // sentences can render in one pass behind the buffered audio.
+        phones >= MIN_STREAM_PHONES
+            || (opening && self.block_tokens == MIN_BLOCK_TOKENS && phones >= MIN_OPENING_PHONES)
+    }
 }
 
 impl TTSModel {
@@ -178,7 +188,7 @@ impl TTSModel {
                 "Token streaming requires a streaming VITS graph (vits.onnx with stream_start_frame)",
             ));
         }
-        if !(8..=MAX_BLOCK_TOKENS).contains(&options.block_tokens) {
+        if !(MIN_BLOCK_TOKENS..=MAX_BLOCK_TOKENS).contains(&options.block_tokens) {
             return Err(GSVError::from(
                 "token stream block must be between 8 and 128 tokens",
             ));
@@ -200,7 +210,7 @@ impl TTSModel {
             .sovits
             .take()
             .expect("vocoder is available outside the pipeline");
-        let playback = Mutex::new(PlaybackProgress::new(Instant::now()));
+        let playback = Mutex::new(PlaybackProgress::default());
         let playback = &playback;
         let result = std::thread::scope(|scope| {
             let (sender, receiver) = sync_channel::<Render>(1);
@@ -226,16 +236,22 @@ impl TTSModel {
                     let Some(compute) = enter_compute() else {
                         break;
                     };
+                    let render_started = Instant::now();
                     let length = tokens.len();
                     let semantic = ArrayD::from_shape_vec(IxDyn(&[1, 1, length]), tokens)?;
                     let window_start = start_token * VITS_FRAMES_PER_TOKEN;
                     let emitted_frames = output.emitted / VITS_UPSAMPLE_RATE;
+                    let lookahead = if final_chunk { 0 } else { LOOKAHEAD_TOKENS };
+                    let retained = if renderer.windowed {
+                        lookahead.min(OVERLAP_TOKENS)
+                    } else {
+                        lookahead
+                    };
                     let (audio, audio_start) = if let Some(history) = &mut history {
                         let encoded_left =
                             emitted_frames.checked_sub(window_start).ok_or_else(|| {
                                 GSVError::from("VITS window starts after emitted PCM")
                             })?;
-                        let lookahead = if final_chunk { 0 } else { LOOKAHEAD_TOKENS };
                         let committed = (length.saturating_sub(lookahead) * VITS_FRAMES_PER_TOKEN)
                             .checked_sub(encoded_left)
                             .ok_or_else(|| GSVError::from("VITS window has no committed frames"))?;
@@ -253,15 +269,28 @@ impl TTSModel {
                     } else {
                         let start_frame =
                             emitted_frames.saturating_sub(GENERATOR_HALO_FRAMES + window_start);
-                        let audio = renderer.render_from_frame(
+                        // The generator sees the same latent context, but returns only
+                        // new PCM and the overlap required by the next crossfade.
+                        let left = if renderer.windowed {
+                            emitted_frames
+                                .checked_sub(window_start + start_frame)
+                                .ok_or_else(|| {
+                                    GSVError::from("VITS window starts after emitted PCM")
+                                })?
+                        } else {
+                            0
+                        };
+                        let right = (lookahead - retained) * VITS_FRAMES_PER_TOKEN;
+                        let audio = renderer.render_window(
                             &phones,
                             &semantic,
                             reference,
                             start_frame,
+                            [left, right],
                         )?;
-                        (audio, window_start + start_frame)
+                        (audio, window_start + start_frame + left)
                     };
-                    let mut chunk = output.append(&audio, audio_start, final_chunk)?;
+                    let mut chunk = output.append(&audio, audio_start, retained)?;
                     drop(compute);
                     if final_chunk {
                         chunk.resize(chunk.len() + pause_samples, 0.0);
@@ -275,6 +304,7 @@ impl TTSModel {
                         break;
                     }
                     playback.lock().unwrap().observe(
+                        render_started,
                         Instant::now(),
                         samples,
                         spec.sample_rate,
@@ -314,7 +344,7 @@ impl TTSModel {
                     let pause_samples = sentence
                         .pause_after
                         .samples(spec.sample_rate, postprocess.fragment_interval);
-                    let stream_sentence = phones.len() >= MIN_STREAM_PHONES;
+                    let stream_sentence = options.stream_sentence(phones.len(), !prepared);
                     prepared = true;
                     let mut block_tokens = options.block_tokens;
                     let mut next_preview = block_tokens + LOOKAHEAD_TOKENS;
@@ -421,25 +451,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_preview_applies_only_to_the_opening_at_minimum_block_size() {
+        let mut options = TokenStreamOptions {
+            block_tokens: 8,
+            vits_left_context_tokens: None,
+        };
+        assert!(!options.stream_sentence(11, true));
+        assert!(options.stream_sentence(12, true));
+        assert!(!options.stream_sentence(23, false));
+        options.block_tokens = 16;
+        assert!(!options.stream_sentence(23, true));
+        assert!(options.stream_sentence(24, false));
+    }
+
+    #[test]
+    fn growth_while_waiting_for_first_pcm_is_bounded() {
+        let progress = PlaybackProgress::default();
+        let now = Instant::now();
+        assert_eq!(progress.next_block(now, 8, 8, 8), 12);
+        assert_eq!(progress.next_block(now, 8, 12, 20), 8);
+        assert_eq!(progress.next_block(now, 96, 96, 96), MAX_BLOCK_TOKENS);
+    }
+
+    #[test]
     fn adaptive_block_respects_playback_slack_and_pending_work() {
         let start = Instant::now();
-        let mut progress = PlaybackProgress::new(start);
+        let mut progress = PlaybackProgress::default();
         assert_eq!(progress.next_block(start, 8, 8, 0), 8);
 
         let first = start + Duration::from_millis(80);
-        progress.observe(first, vits_output_samples(8), 32_000, 8, false);
+        progress.observe(start, first, vits_output_samples(8), 32_000, 8, false);
         assert_eq!(progress.next_block(first, 8, 8, 8), 12);
         assert_eq!(progress.next_block(first, 8, 8, 20), 8);
         let almost_empty = first + Duration::from_millis(250);
         assert_eq!(progress.next_block(almost_empty, 8, 8, 8), 8);
 
         let delayed = first + Duration::from_millis(420);
-        progress.observe(delayed, vits_output_samples(8), 32_000, 8, false);
+        progress.observe(first, delayed, vits_output_samples(8), 32_000, 8, false);
         assert_eq!(progress.next_block(delayed, 8, 12, 16), 8);
         assert_eq!(
             progress.playback_end,
             Some(delayed + Duration::from_millis(320))
         );
+    }
+
+    #[test]
+    fn windowed_chunks_keep_the_same_crossfade_and_tail() {
+        let mut full = PrefixAudio::default();
+        let mut window = PrefixAudio::default();
+        for (step, count) in [8, 12, 3].into_iter().enumerate() {
+            let last = step == 2;
+            let emitted = full.emitted;
+            let start = (emitted / VITS_UPSAMPLE_RATE).saturating_sub(GENERATOR_HALO_FRAMES);
+            let left = emitted - start * VITS_UPSAMPLE_RATE;
+            let keep = if last { 0 } else { OVERLAP_TOKENS };
+            let look = if last { 0 } else { LOOKAHEAD_TOKENS };
+            let audio: Vec<_> = (0..left + vits_output_samples(count + look))
+                .map(|i| (step + i) as f32 * 0.00001)
+                .collect();
+            let trimmed = &audio[left..left + vits_output_samples(count + keep)];
+            assert_eq!(
+                full.append(&audio, start, look).unwrap(),
+                window
+                    .append(trimmed, emitted / VITS_UPSAMPLE_RATE, keep)
+                    .unwrap()
+            );
+            assert_eq!(full.emitted, window.emitted);
+            assert_eq!(full.overlap, window.overlap);
+        }
+        assert_eq!(window.emitted, vits_output_samples(23));
     }
 
     #[test]
@@ -449,12 +529,12 @@ mod tests {
         let mut stream = PrefixAudio::default();
         assert_eq!(
             stream
-                .append(&vec![0.25; overlap + lookahead], 0, false)
+                .append(&vec![0.25; overlap + lookahead], 0, LOOKAHEAD_TOKENS)
                 .unwrap(),
             vec![0.25; overlap]
         );
         let tail = stream
-            .append(&vec![0.75; overlap * 3 - VITS_UPSAMPLE_RATE], 1, true)
+            .append(&vec![0.75; overlap * 3 - VITS_UPSAMPLE_RATE], 1, 0)
             .unwrap();
         assert_eq!(tail.len(), overlap * 2);
         assert_eq!(tail[0], 0.25);
