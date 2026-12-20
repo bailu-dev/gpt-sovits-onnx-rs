@@ -8,7 +8,7 @@ For end-to-end Rust timings on Mac and Android, see the [V2Pro and V5 comparison
 
 ## Portable CPU profiles
 
-On the [original four prompts](benchmarks/v5-mandarin.txt), each profile generated 42.48 seconds of speech across three measured passes. We rotated execution order and verified identical GPT tokens across all passes. The prior benchmark at 0.569 used a different run. Use the paired baseline below to calculate speedup.
+On the [original four prompts](benchmarks/v5-mandarin.txt), each profile generated 42.48 seconds of speech across three measured passes. The first prompt now uses the name 小雨. The measurements use the original wording. We rotated execution order and verified identical GPT tokens across all passes. The prior benchmark at 0.569 used a different run. Use the paired baseline below to calculate speedup.
 
 | Profile | Acoustic prompt | Euler evaluation times | DiT RTF | Vocoder RTF | Acoustic RTF | Total RTF | Mean per utterance |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -32,7 +32,7 @@ The 0.3 target applies to total synthesis time divided by total audio time. Shor
 
 The five active Python Fast graphs total **414.80 MiB**. The exporter writes standard ONNX opset 20 graphs and checks the operator domains. The only execution provider requested is ONNX Runtime CPU. The Rust implementation on Mac and Android uses the same time indices, step sizes, reference slicing and rolling tail for standard Fast synthesis. The Python benchmark takes a precomputed spectrogram. The Rust reference graph accepts audio directly, bringing its five graphs to 415.06 MiB.
 
-The new 24.29 MiB vocoder uses standard QuantizeLinear and DequantizeLinear nodes around 54 convolutions in residual blocks 0–8. The input and output convolutions, transposed convolutions and last six residual blocks run in FP32. This follows the [ONNX Runtime static quantization guidance for CNNs](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html) and the existing [Mobile VITS calibration approach](../scripts/optimize_aio.py). Calibration uses the first 128 mel frames of each of the repository’s Bailu-09, English and Mandarin reference clips. The activation ranges are static with unsigned 8-bit activations and channel-wise signed 8-bit weights.
+The new 24.29 MiB vocoder uses standard QuantizeLinear and DequantizeLinear nodes around 54 convolutions in residual blocks 0–8. The input and output convolutions, transposed convolutions and last six residual blocks run in FP32. This follows the [ONNX Runtime static quantization guidance for CNNs](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html) and the existing [Mobile VITS calibration approach](../scripts/optimize_aio.py). Calibration uses the first 128 mel frames from each of three bundled clips, `reference.wav`, `english.wav` and `mandarin.wav`. The activation ranges are static with unsigned 8-bit activations and channel-wise signed 8-bit weights.
 
 In a separate test with the same four-step, 500-frame DiT mel inputs, quantizing all ordinary convolutions introduced audible hiss and reduced mean speaker cosine from 0.759 to 0.701. Quantizing the first nine residual blocks yielded 0.772. The last two high-rate stages were especially sensitive.
 
@@ -112,7 +112,7 @@ The [exporter](../scripts/export_v5_turbo.py) combines Q/K/V projections in each
 
 With identical Rust token IDs and noise, the FP32 export matched upstream PyTorch across all four prompts. The largest absolute normalized mel error was 7.19e-6 or less. The largest waveform RMS error was 4.73e-6 or less. The 8.24 s case exercises the rolling boundary. The feature graph also matched PyTorch within 2e-6 absolute error for 15 combinations of 1, 2 and 8 tokens with 1, 3, 4, 6 and 22 phones.
 
-With default conditioning, Qwen3-ASR-0.6B Q8_0 produced identical FP32 and INT8 transcripts. Both read 白露 as 白鹭 and 好呀 as 嗨呀, with two edits across 68 reference characters. Mean speaker cosine against Bailu-09 was 0.762 FP32 and 0.759 INT8, using 16 kHz audio, 80-bin Kaldi features and the Quality speaker encoder. The 3.56 s example fell from 0.822 to 0.793. This small check supports further INT8 testing. Perceptual equivalence remains open.
+With default conditioning, Qwen3-ASR-0.6B Q8_0 produced identical FP32 and INT8 transcripts. Both substituted a homophone for the name in the first question and transcribed 好呀 as 嗨呀, with two edits across 68 reference characters. Mean speaker cosine against the bundled reference recording was 0.762 FP32 and 0.759 INT8, using 16 kHz audio, 80-bin Kaldi features and the Quality speaker encoder. The 3.56 s example fell from 0.822 to 0.793. This small check supports further INT8 testing. Perceptual equivalence remains open.
 
 ## Reproduce
 

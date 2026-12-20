@@ -563,8 +563,8 @@ mod tests {
             .unwrap_or_else(|_| "models/gpt-sovits/V5Turbo-quality".into());
         let mut model = TTSModel::from_v5_fast(Path::new(&frontend), Path::new(&acoustic))?;
         model.process_reference_sync(
-            "doc/audio/bailu-09.wav",
-            include_str!("../doc/audio/bailu-09.txt").trim(),
+            "doc/audio/reference.wav",
+            include_str!("../doc/audio/reference.txt").trim(),
             LangId::Auto,
         )?;
         assert!(model.sv_embedding().is_none());

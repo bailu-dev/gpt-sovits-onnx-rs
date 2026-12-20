@@ -224,7 +224,7 @@ ROOT=models/gpt-sovits
 
 ### 增量流式推理
 
-`incremental` 从 Bailu v2Pro quality 句内流式包一次生成完整的 CPU 推理目录。
+`incremental` 从 v2Pro quality 句内流式包一次生成完整的 CPU 推理目录。
 它原样复制 BERT 和 G2PW，精简 GPT 预填充，共享两个解码图的 FP32 权重，并拆出每句话的
 SoVITS 条件计算。以原始 Quality 为输入时保留分块 INT8 权重和 FP32 激活。输入也可使用
 已有的 windowed 或 compact 目录，已展开的 FP32 文本图仍为 FP32。
@@ -240,7 +240,7 @@ OUT="$ROOT/v2pro-incremental-stream"
 "$PYTHON" scripts/validate_bundle.py --bundle-dir "$OUT" --expect-v2pro --expect-streaming
 cargo run --release --example gpt_sovits_demo -- --model-path "$OUT" \
   --stream --block-tokens 8 --decoder-threads 2 --seed 42 --temperature 0.6 \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --text '好的，我来看看。等一下，我把结果发给你。' --output target/incremental.wav
 ```
 
@@ -366,7 +366,7 @@ Android `TextToSpeechService` 可把 Float32 PCM 转成小端 PCM16，按
 
 QNN 是 Android 上的可选后端。它使用普通 CPU VITS 包及配套的 128 帧 W8A16 HTP 生成器。
 CPU 生成整句语义 token 和 VITS 潜变量，HTP 每完成一个窗口便交付裁边后的 PCM。
-Bailu 的对话路径使用 CPU Adaptive。独立 CLI 通过 `--model-path` 和 `--qnn-libraries` 显式启用
+本地对话服务使用 CPU Adaptive。独立 CLI 通过 `--model-path` 和 `--qnn-libraries` 显式启用
 QNN，Rust 调用方使用 `enable_qnn_pipeline` 后调用 `synthesize_qnn_pipeline`。
 
 #### 下载运行库并构建

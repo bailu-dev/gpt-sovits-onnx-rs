@@ -36,9 +36,9 @@ Playback simulation starts at the first callback and consumes each chunk at 48 k
 | S25 Ultra | Standard | 2/214 (0.93%) | 0.7908 |
 | S25 Ultra | Incremental | 2/214 (0.93%) | 0.7654 |
 
-The recognizer transcribed 白露 as the homophone 白鹭 in all four groups. It read 好呀 as 嗨呀 in three groups and 係啊 in Mac incremental. It also read the first character of 好，我知道了 as 嘿 only in incremental mode on the Mac. These are transcription differences on a small one-voice Mandarin set. Perceived naturalness and voice fidelity need listening checks.
+In all four groups, the recognizer substituted a homophone for the name in the first question. It read 好呀 as 嗨呀 in three groups and 係啊 in Mac incremental. It also read the first character of 好，我知道了 as 嘿 only in incremental mode on the Mac. These are transcription differences on a small one-voice Mandarin set. Perceived naturalness and voice fidelity need listening checks.
 
-The two passes were sample-identical within each device and mode, so quality counts each prompt once. Qwen3-ASR-0.6B Q8_0 transcribed the 16 kHz resampled audio locally without hints. Character scoring removes punctuation and spaces. V2Pro `sv.onnx` compared 80-bin Kaldi filterbank embeddings against Bailu-09. All samples were finite and below full scale. Across 49 Mac and 31 S25 incremental joins the largest sample step at a join was 0.93× and 0.91× the local 99th percentile respectively (±20 ms). This checks for abrupt waveform steps. Prosody can still change across blocks.
+The two passes were sample-identical within each device and mode, so quality counts each prompt once. Qwen3-ASR-0.6B Q8_0 transcribed the 16 kHz resampled audio locally without hints. Character scoring removes punctuation and spaces. V2Pro `sv.onnx` compared 80-bin Kaldi filterbank embeddings against the bundled reference recording. All samples were finite and below full scale. Across 49 Mac and 31 S25 incremental joins the largest sample step at a join was 0.93× and 0.91× the local 99th percentile respectively (±20 ms). This checks for abrupt waveform steps. Prosody can still change across blocks.
 
 ## Reference length and first block
 
@@ -70,15 +70,15 @@ FRONTEND=models/gpt-sovits/V2Pro-quality
 FAST=models/gpt-sovits/V5Turbo-quality
 cargo build --release --example gpt_sovits_demo --example v5_bench
 target/release/examples/gpt_sovits_demo --model-path "$FRONTEND" --v5-fast "$FAST" --stream \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --seed 42 --temperature 0.6 --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v5-stream.wav
-target/release/examples/v5_bench "$FRONTEND" "$FAST" doc/audio/bailu-09.wav target/v5-stream/macs1 12 100
-target/release/examples/v5_bench "$FRONTEND" "$FAST" doc/audio/bailu-09.wav target/v5-stream/macbase1
+target/release/examples/v5_bench "$FRONTEND" "$FAST" doc/audio/reference.wav target/v5-stream/macs1 12 100
+target/release/examples/v5_bench "$FRONTEND" "$FAST" doc/audio/reference.wav target/v5-stream/macbase1
 # Android after staging
-adb shell "cd $R && LD_LIBRARY_PATH=$R ./v5_bench frontend fast bailu-09.wav phones1 24 100"
-adb shell "cd $R && LD_LIBRARY_PATH=$R ./v5_bench frontend fast bailu-09.wav phonebase1"
+adb shell "cd $R && LD_LIBRARY_PATH=$R ./v5_bench frontend fast reference.wav phones1 24 100"
+adb shell "cd $R && LD_LIBRARY_PATH=$R ./v5_bench frontend fast reference.wav phonebase1"
 ```
 
-Each device ran incremental, standard, standard, incremental in fresh processes with a separate warm-up. For pass two, reverse the command order and change the output suffix to 2. The [benchmark](../examples/v5_bench.rs) embeds [four original](benchmarks/v5-mandarin.txt) and [ten additional prompts](benchmarks/v5-heldout.txt). Both used the V2Pro Quality frontend, seed 42, temperature 0.6, top-k 4, top-p 0.9 and repetition penalty 1.35. M4 Pro (64 GB, macOS 27.3) used eight acoustic threads and two GPT decode threads. S25 Ultra (SM-S9380, Android 17) used arm64 with four shared intra-op threads and one inter-op thread. Spinning was disabled. Android reported thermal status 0 at run boundaries.
+Each device ran incremental, standard, standard, incremental in fresh processes with a separate warm-up. For pass two, reverse the command order and change the output suffix to 2. The [benchmark](../examples/v5_bench.rs) embeds [four original](benchmarks/v5-mandarin.txt) and [ten additional prompts](benchmarks/v5-heldout.txt). The greeting and first question now use the name 小雨. The measurements use the original wording. Both devices used the V2Pro Quality frontend, seed 42, temperature 0.6, top-k 4, top-p 0.9 and repetition penalty 1.35. M4 Pro (64 GB, macOS 27.3) used eight acoustic threads and two GPT decode threads. S25 Ultra (SM-S9380, Android 17) used arm64 with four shared intra-op threads and one inter-op thread. Spinning was disabled. Android reported thermal status 0 at run boundaries.
 
 [112 paired observations](benchmarks/v5-streaming.csv) · [42 exploratory observations](benchmarks/v5-streaming-controls.csv). Times are milliseconds. Item numbers start at zero. Each row includes callback arrival times and corresponding PCM sample counts.

@@ -41,7 +41,7 @@
 
 每端每版先预热 1 条，再按相同顺序运行 65 条，共检查 260 条有效音频。所有 WAV 均含有效信号，峰值低于满幅。每组各测一轮，先测旧版再测新版，部分读法与时长也有变化。表中差值仅描述本轮观测。
 
-- 原生 Rust Release，Mac M4 Pro（macOS 27.3）解码器 2 线程，首块 24 个 token。S25 Ultra（SM-S9380，Android 17）共享 4 线程，首块 16 个 token。两端均用 V2Pro Mobile 和[白露 09](audio/bailu-09.wav)，参考特征驻留内存。
+- 原生 Rust Release，Mac M4 Pro（macOS 27.3）解码器 2 线程，首块 24 个 token。S25 Ultra（SM-S9380，Android 17）共享 4 线程，首块 16 个 token。两端均用 V2Pro Mobile 和[参考录音](audio/reference.wav)，参考特征驻留内存。
 - 采样参数为 seed 42、temperature 0.6、top-k 4、top-p 0.9、重复惩罚 1.35。
 - 预处理单独计时，包含音素和 BERT。随后从提交原文到首次收到非空 PCM 计首包时间，包含合成内部的预处理。总实时因子为合成总耗时除以音频总时长。首包到达后模拟立即播放，后续音频晚于缓冲耗尽时记一次断流。
 - [逐条数据](benchmarks/v2-mobile-pronunciation.csv)含 16 条读音、10 条数字、6 条停顿、8 条对照和 [25 条常规句](benchmarks/mandarin.tsv)。`front_end_match` 按上述三项规则检查，空值表示该句未设置对应检查。`same_phones_as_before` 比对完整音素序列。`expected_spoken` 与 `asr_edits` 用于复算转写结果。

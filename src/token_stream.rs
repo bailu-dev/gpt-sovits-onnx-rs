@@ -500,8 +500,8 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var_os("GSV_TEST_BUNDLE").unwrap());
         let mut model = TTSModel::from_bundle_lazy_reference(&path)?;
         model.process_reference_sync(
-            std::path::Path::new("doc/audio/bailu-09.wav"),
-            include_str!("../doc/audio/bailu-09.txt").trim(),
+            std::path::Path::new("doc/audio/reference.wav"),
+            include_str!("../doc/audio/reference.txt").trim(),
             LangId::Auto,
         )?;
         let reference = model.encode_reference()?;

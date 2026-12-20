@@ -32,7 +32,7 @@ All three packed bundles use the same GPT and SoVITS files, Japanese dictionary,
 | Exact whole-utterance PCM vs FP32 | 18/18 | 18/18 | 10/18 |
 | Mean speaker embedding cosine vs FP32 | 1.000 | 1.000 | 0.987 |
 
-Release Rust ran four separate processes per bundle, each with one warmup and eight measured requests. Settings were Bailu 09, seed 42, temperature 0.6, two decoder threads and eight initial tokens. The FP32 and Quality INT8 runs were interleaved. Mobile text ran afterward. TTFA ends at the first PCM callback. RTF divides total synthesis time by total audio duration. All runs had zero simulated underruns. The small RTF difference between Mobile text and FP32 includes different speech lengths and adaptive chunk schedules.
+Release Rust ran four separate processes per bundle, each with one warmup and eight measured requests. Each run used the bundled reference recording, seed 42, temperature 0.6, two decoder threads and eight initial tokens. The FP32 and Quality INT8 runs were interleaved. Mobile text ran afterward. TTFA ends at the first PCM callback. RTF divides total synthesis time by total audio duration. All runs had zero simulated underruns. The small RTF difference between Mobile text and FP32 includes different speech lengths and adaptive chunk schedules.
 
 RSS is the median of macOS `/usr/bin/time -l` process maxima. The cached test ran three fresh processes per bundle with default threads, lazy reference sessions and that bundle's own saved voice. Each process synthesized the same nine requests. These are desktop measurements.
 
@@ -44,7 +44,7 @@ The Rust pronunciation test matched FP32 on 40 targeted Mandarin sentences for b
 
 The Rust renderer prepares 20 text and speaker tensors during semantic decoding. It reuses the ONNX Runtime outputs by reference until the sentence ends. When the render queue is busy, the first block fills the cache. The cache belongs to the active synthesis worker and is released on cancellation. Semantic states, latent noise, flow and crossfades still follow the growing prefix.
 
-We compared the incremental bundle with compact FP32 using four passes of the same eight Bailu inputs per bundle. The run order was compact then incremental, reversed twice, then compact first again. Both use the optimized prefill and shared weights. These are fresh controls for the integrated runtime.
+We compared the incremental bundle with compact FP32 using four passes of the same eight inputs per bundle. The run order was compact then incremental, reversed twice, then compact first again. Both use the optimized prefill and shared weights. These are fresh controls for the integrated runtime.
 
 | Metric | Compact FP32 | Incremental FP32 |
 | --- | ---: | ---: |
@@ -116,7 +116,7 @@ The isolated test uses 14 initial tokens, then extends by 20 at a time with a fi
 
 ## Method and reproduction
 
-Apple M4 Pro, release Rust build at `9017559`, CPU ONNX Runtime, two decoder threads and eight for other sessions. The [Bailu corpus and settings](perf_record.md) use reference 09, seed 42, temperature 0.6, top-k 4, top-p 0.9, repetition penalty 1.35 and eight initial tokens. Each process warms up once and runs eight requests. TTFA ends at the first nonempty PCM callback. The semantic check also uses seed 137. All streaming runs had zero simulated underruns.
+Apple M4 Pro, release Rust build at `9017559`, CPU ONNX Runtime, two decoder threads and eight for other sessions. The [desktop benchmark](perf_record.md) uses the bundled recording, seed 42, temperature 0.6, top-k 4, top-p 0.9, repetition penalty 1.35 and eight initial tokens. Each process warms up once and runs eight requests. TTFA ends at the first nonempty PCM callback. The semantic check also uses seed 137. All streaming runs had zero simulated underruns.
 
 Each group runs forward and then in reverse order. Group 1 includes windowed, simplified prefill, INT8 prefill, INT8 step, INT8 both and INT4 step. Group 2 includes shared, compact, windowed and simplified prefill. Group 3 includes windowed, cropped flow and compact. The primary comparison pairs the compact and windowed runs from groups 2 and 3. Current text preprocessing produces 31.30 seconds per FP32 pass, so comparisons use fresh controls.
 
@@ -125,7 +125,7 @@ See the [export commands](../scripts/README.md#压缩-t2s-流式包). For a sing
 ```bash
 cargo run --release --example gpt_sovits_demo -- \
   --model-path models/gpt-sovits/v2pro-compact-stream --stream --block-tokens 8 \
-  --decoder-threads 2 --ref-audio doc/audio/bailu-09.wav \
-  --ref-text "$(cat doc/audio/bailu-09.txt)" --seed 42 --temperature 0.6 \
+  --decoder-threads 2 --ref-audio doc/audio/reference.wav \
+  --ref-text "$(cat doc/audio/reference.txt)" --seed 42 --temperature 0.6 \
   --text '我会把这件事记下来，明天提醒你。' --run-count 5 --output target/compact.wav
 ```

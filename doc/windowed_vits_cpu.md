@@ -14,7 +14,7 @@ For a kernel of width 11, the widest residual branch has a radius of 5 × (1 + 3
 
 ## Size and structure
 
-The baseline is the expanded v2Pro streaming bundle derived from Bailu's quality export. Values below are measured file sizes. The exported graph files include constants and copies of shared weights.
+The baseline is the expanded v2Pro streaming bundle derived from the original Quality export. Values below are measured file sizes. The exported graph files include constants and copies of shared weights.
 
 | Subsystem | Expanded ONNX size | When it runs |
 | --- | ---: | --- |
@@ -26,7 +26,7 @@ The baseline is the expanded v2Pro streaming bundle derived from Bailu's quality
 | T2S step | 300.5 MiB | Once per autoregressive decoding step |
 | Streaming VITS | 169.3 MiB | Semantic and text encoders, reverse flow, waveform generator |
 
-The expanded ONNX files total 3,161.7 MiB. Including dictionaries, the bundle is 3.16 GiB, versus 2.19 GiB for Bailu quality. The windowed bundle is also 3.16 GiB. The generator contains 15,441,968 floating-point weights and biases, about 58.9 MiB. Its high sample rate makes its compute cost disproportionate to its size.
+The expanded ONNX files total 3,161.7 MiB. Including dictionaries, the bundle is 3.16 GiB, versus 2.19 GiB for the original Quality bundle. The windowed bundle is also 3.16 GiB. The generator contains 15,441,968 floating-point weights and biases, about 58.9 MiB. Its high sample rate makes its compute cost disproportionate to its size.
 
 **Storage opportunity.** I compared FP32 two-dimensional initializers of at least 512 × 512 elements in the prefill and step files by SHA-256, checking both orientations. 98 of 99 large step matrices also occur in prefill, totaling 292.0 MiB. A shared external weight file with consistent matrix orientation could reduce distribution size. Session prepacking and memory use would need separate measurement.
 
@@ -48,7 +48,7 @@ The [PyTorch profiler](../scripts/profile_windowed_vits.py) counts convolution M
 
 ## End-to-end results
 
-Apple M4 Pro, 10 performance and 4 efficiency cores, Rust release build, CPU ONNX Runtime via ort 2.0.0-rc.13. Both bundles ran in the same benchmark binary. Each pass loaded the model and Bailu-09 reference, warmed up once, then synthesized the same eight requests from the [desktop study](perf_record.md). Four paired passes ran in AB, BA, AB, BA order. Each used seed 42, temperature 0.6, top-k 4, top-p 0.9, repetition penalty 1.35, eight initial tokens, two decoder threads and eight threads for other graphs.
+Apple M4 Pro, 10 performance and 4 efficiency cores, Rust release build, CPU ONNX Runtime via ort 2.0.0-rc.13. Both bundles ran in the same benchmark binary. Each pass loaded the model and the bundled reference recording, warmed up once, then synthesized the same eight requests from the [desktop study](perf_record.md). Four paired passes ran in AB, BA, AB, BA order. Each used seed 42, temperature 0.6, top-k 4, top-p 0.9, repetition penalty 1.35, eight initial tokens, two decoder threads and eight threads for other graphs.
 
 | Metric | Expanded | Windowed |
 | --- | ---: | ---: |
@@ -91,7 +91,7 @@ For a single-text comparison, run the following command for each model directory
 for model in "$BASE" "$OUT"; do
   cargo run --release --example gpt_sovits_demo -- \
     --model-path "$model" --stream --block-tokens 8 --decoder-threads 2 \
-    --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+    --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
     --text '我会把这件事记下来，明天提醒你。' --seed 42 --temperature 0.6 \
     --run-count 5 --output "target/$(basename "$model").wav"
 done
@@ -101,7 +101,7 @@ The demo's `--dump-qnn-inputs` flag captures the phones, semantic tokens and con
 
 ```bash
 target/release/examples/gpt_sovits_demo --model-path "$BASE" \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --text '我会把这件事记下来，明天提醒你。' --seed 42 --temperature 0.6 \
   --decoder-threads 2 --dump-qnn-inputs target/inputs.json
 "$PY" scripts/check_windowed_vits.py "$BASE/vits.onnx" "$OUT/vits.onnx" \

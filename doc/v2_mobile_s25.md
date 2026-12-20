@@ -14,7 +14,7 @@ All three native servers prepared the voice from the WAV and transcript at start
 | Current | Prioritize a short opening | Shared pool | Shared pool |
 | Dedicated decoder | Prioritize a short opening | Separate two-thread pool | Shared pool |
 
-Bailu and the [Android examples](../examples/android_ort/mod.rs) configure four intra-op threads, one inter-op thread and disabled spinning. The [session builder](../src/onnx_builder.rs) uses the host pool when compiled with `shared-ort-pool`. The third configuration gave the per-token decoder its own two-thread pool for this benchmark. The [scheduler](../src/token_stream.rs) delivers a whole short opening before starting the next sentence. Longer openings still decode in parallel.
+The local server and the [Android examples](../examples/android_ort/mod.rs) configure four intra-op threads, one inter-op thread and disabled spinning. The [session builder](../src/onnx_builder.rs) uses the host pool when compiled with `shared-ort-pool`. The third configuration gave the per-token decoder its own two-thread pool for this benchmark. The [scheduler](../src/token_stream.rs) delivers a whole short opening before starting the next sentence. Longer openings still decode in parallel.
 
 | Warm metric | Original | Current | Dedicated decoder |
 |---|---:|---:|---:|
@@ -52,7 +52,7 @@ Each comparison pairs the same prompt and pass. A negative time change means fas
 
 ## Startup and memory
 
-Each build launched four times after an initial warm-up. Ready ends when the server reports its listening port. Launch to first PCM includes preparation and the first audio of “你好，我是白露。” Peak RSS uses the higher server VmHWM from the two full passes. The client runs in a separate process.
+Each build launched four times after an initial warm-up. Ready ends when the server reports its listening port. Launch to first PCM includes preparation and the first audio of the greeting. Peak RSS uses the higher server VmHWM from the two full passes. The client runs in a separate process.
 
 | Build | Median ready | Median launch to first PCM | Peak RSS |
 |---|---:|---:|---:|
@@ -64,13 +64,13 @@ Launch to first PCM ranged from 4.79 to 6.77 seconds for the current build and f
 
 ## Voice reuse and audio checks
 
-On the phone, each updated build loaded V2Pro Mobile once and switched from Bailu-09 to a VoxCPM-generated WAV with the same transcript, then back to Bailu-09. The check used the native library directly. Two requests per selection shared the same in-memory reference object. The second voice changed the encoded reference, and switching back reproduced the original features exactly. The model retained only the active voice in memory.
+On the phone, each updated build loaded V2Pro Mobile once and switched from the bundled recording to a VoxCPM-generated WAV with the same transcript, then back to the bundled recording. The check used the native library directly. Two requests per selection shared the same in-memory reference object. The second voice changed the encoded reference, and switching back reproduced the original features exactly. The model retained only the active voice in memory.
 
 | Reference selection | Current preparation | Dedicated decoder preparation | Output per request |
 |---|---:|---:|---:|
-| Bailu-09 | 3,103 ms | 3,025 ms | 3.86 s |
+| Bundled recording | 3,103 ms | 3,025 ms | 3.86 s |
 | VoxCPM reference | 2,559 ms | 2,818 ms | 3.98 s |
-| Bailu-09 again | 2,660 ms | 2,619 ms | 3.86 s |
+| Bundled recording again | 2,660 ms | 2,619 ms | 3.86 s |
 
 All 150 recordings had signal and peaks below full scale. Each matched prompt had equal duration across the three builds. For each updated build, 10 of 50 recordings matched the original byte for byte. Mean RMS levels were about −24.1 dBFS for all three builds. These checks cover signal integrity and timing. Perceived similarity and pronunciation would require a listening test.
 
@@ -91,8 +91,8 @@ The current build improved mean first audio over the original by 24.7 ms and 29.
 
 ## Test setup
 
-- Physical Samsung Galaxy S25 Ultra (SM-S9380, SM8750), Android 17, arm64-v8a. Bailu Next `sovits-server` release binaries used the same adapter, NDK 29 and CPU ONNX Runtime. The local V2Pro Mobile bundle at `d621b72` matched all 14 staged files by SHA-256.
-- [Bailu-09](audio/bailu-09.wav), [same prompts](benchmarks/mandarin.tsv), automatic language, seed 42, temperature 0.6, top-k 4, top-p 0.9, repetition penalty 1.35, default pauses, 16 opening tokens and 32 kHz mono PCM16.
+- Physical Samsung Galaxy S25 Ultra (SM-S9380, SM8750), Android 17, arm64-v8a. The `sovits-server` release binaries used the same adapter, NDK 29 and CPU ONNX Runtime. The local V2Pro Mobile bundle at `d621b72` matched all 14 staged files by SHA-256.
+- [Reference recording](audio/reference.wav), [same prompts](benchmarks/mandarin.tsv), automatic language, seed 42, temperature 0.6, top-k 4, top-p 0.9, repetition penalty 1.35, default pauses, 16 opening tokens and 32 kHz mono PCM16.
 - An on-device client timed loopback HTTP from request submission to the first delivered PCM bytes and to response completion. File writes and USB transfers followed timing. Playback simulation consumed audio at 32 kHz from the first delivery. These measurements cover native server delivery. Android playback and speaker latency are outside the timed interval.
 - P90 uses nearest rank. Aggregate real-time factor divides total synthesis time by generated audio duration including pauses. Detailed results cover [150 measured requests](benchmarks/v2-mobile-s25.csv) and [12 server processes](benchmarks/v2-mobile-s25-processes.csv). Process names with `start` indicate greeting-only launches.
 - The CSV files label the original build `original`, the updated shared pool build `current` and the dedicated decoder experiment `decoder2`. The request table measures first PCM from HTTP submission. The process table measures it from launch.

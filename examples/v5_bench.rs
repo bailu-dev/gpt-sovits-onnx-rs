@@ -9,7 +9,7 @@ struct Args {
     frontend: PathBuf,
     /// V5Turbo-quality directory, or "-" to measure the bundle's own V2Pro decoder.
     acoustic: PathBuf,
-    /// Bailu-09 recording matching the embedded transcript.
+    /// Reference recording matching the embedded transcript.
     reference_wav: PathBuf,
     output_directory: PathBuf,
     /// Enable incremental V5 with this initial block size.
@@ -69,7 +69,7 @@ fn main() -> anyhow::Result<()> {
     let load = start.elapsed();
     model.process_reference_sync(
         &args.reference_wav,
-        include_str!("../doc/audio/bailu-09.txt").trim(),
+        include_str!("../doc/audio/reference.txt").trim(),
         LangId::Auto,
     )?;
     println!(
@@ -94,7 +94,7 @@ fn main() -> anyhow::Result<()> {
             ("extra", include_str!("../doc/benchmarks/v5-heldout.txt")),
         ]
     };
-    let corpus = std::iter::once(("warm", 0, "你好，我是白露。")).chain(sets.iter().flat_map(
+    let corpus = std::iter::once(("warm", 0, "你好，我是小雨。")).chain(sets.iter().flat_map(
         |&(category, texts)| {
             texts
                 .lines()

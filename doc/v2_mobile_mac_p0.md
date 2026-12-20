@@ -54,7 +54,7 @@
 
 ## 复核方式
 
-使用 [bailu-09](audio/bailu-09.wav) 和[对应文本](audio/bailu-09.txt)，自动语言，解码器 2 线程，首块 24 tokens，seed 42，temperature 0.6，top-k 4，top-p 0.9，重复惩罚 1.35。每个进程先合成一次“你好，我是白露。”预热，按 CSV 顺序合成 200 条独立输入。前处理另计一次，首包从流式合成调用开始计到首次非空回调。按每块 32 kHz PCM 的可播放时长推进缓冲截止时间。
+使用[参考录音](audio/reference.wav) 和[对应文本](audio/reference.txt)，自动语言，解码器 2 线程，首块 24 tokens，seed 42，temperature 0.6，top-k 4，top-p 0.9，重复惩罚 1.35。每个进程先用一句问候语预热，按 CSV 顺序合成 200 条独立输入。前处理另计一次，首包从流式合成调用开始计到首次非空回调。按每块 32 kHz PCM 的可播放时长推进缓冲截止时间。
 
 将 WAV 重采样至 16 kHz，以 Qwen3-ASR-0.6B Q8_0 无提示回转写。相同音频复用同一转写。对预期读法和识别文本保留字母与数字、统一小写，累计字符编辑距离后除以总参考字符数。CSV 中 `mixed` 包含 20 条混读及格式样本和 4 条含编号、算式、单位或设备名的对照句，单独计分。
 
@@ -62,8 +62,8 @@
 
 ```sh
 export GSV_TEST_BUNDLE=/path/to/V2Pro-mobile
-export GSV_TEST_REF_WAV="$PWD/doc/audio/bailu-09.wav"
-export GSV_TEST_REF_TEXT="$(cat doc/audio/bailu-09.txt)"
+export GSV_TEST_REF_WAV="$PWD/doc/audio/reference.wav"
+export GSV_TEST_REF_TEXT="$(cat doc/audio/reference.txt)"
 export GSV_TEST_ALT_REF_WAV=/path/to/voxcpm-reference.wav
 
 cargo test --release --locked --test mixed_language_scenarios

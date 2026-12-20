@@ -32,6 +32,8 @@ V2Pro Quality and both V5 modes produced identical durations per prompt on each 
 
 [All 224 observations](benchmarks/v5-comparison.csv) include timing and process peak RSS. Quality measurements use the first pass only. Run names begin with `mac` or `phone` and end with the pass number. The middle part identifies V2Pro `mobile` or `quality`, V5 incremental `s` or V5 standard `base`.
 
+The published prompts use 小雨 in the greeting and the first question. In the CSV, `[姓名]` marks the original name in two transcripts. Timings and character error counts reflect the original recordings.
+
 ## Harder Mac examples
 
 One warm pass of [nine prompts](benchmarks/v5-complex.txt) tested polyphonic words, dates and prices, switching languages, dialogue, a tongue twister and long narration.
@@ -55,7 +57,7 @@ Start with the [Quality export](v5_turbo.md#reproduce) and both V2Pro bundles. T
 cargo build --release --example v5_bench
 bench=target/release/examples/v5_bench
 root=models/gpt-sovits
-ref=doc/audio/bailu-09.wav
+ref=doc/audio/reference.wav
 out=target/v5-comparison
 "$bench" "$root/V2Pro-mobile" - "$ref" "$out/mobile" --complex
 "$bench" "$root/V2Pro-quality" - "$ref" "$out/quality" --complex
@@ -63,4 +65,4 @@ out=target/v5-comparison
 "$bench" "$root/V2Pro-quality" "$root/V5Turbo-quality" "$ref" "$out/fast" --complex
 ```
 
-Omit `--complex` for the 14-prompt set. Use 24 initial tokens on Android. Each process runs a separate warm-up. V2Pro starts with eight tokens. Its VITS graph draws internal noise with `RandomNormalLike`, so fresh runs can vary even with a fixed GPT seed. The [device setup](v5_rust.md#run-on-android) and [sampling settings](v5_streaming.md#reproduce) match the V5 benchmarks. TTFA measures submission through first nonempty PCM. RTF divides total synthesis time by total audio duration with added pauses set to zero. Timings in the CSVs use milliseconds and prompt indices start at zero. Qwen3-ASR-0.6B Q8_0 transcribed the audio at 16 kHz, with punctuation and spacing removed for scoring. The V2Pro speaker encoder compared each clip against Bailu-09.
+Omit `--complex` for the 14-prompt set. Use 24 initial tokens on Android. Each process runs a separate warm-up. V2Pro starts with eight tokens. Its VITS graph draws internal noise with `RandomNormalLike`, so fresh runs can vary even with a fixed GPT seed. The [device setup](v5_rust.md#run-on-android) and [sampling settings](v5_streaming.md#reproduce) match the V5 benchmarks. TTFA measures submission through first nonempty PCM. RTF divides total synthesis time by total audio duration with added pauses set to zero. Timings in the CSVs use milliseconds and prompt indices start at zero. Qwen3-ASR-0.6B Q8_0 transcribed the audio at 16 kHz, with punctuation and spacing removed for scoring. The V2Pro speaker encoder compared each clip against the bundled reference recording.

@@ -232,7 +232,7 @@ def quantize_vocoder(out):
 
     class MelCalibration(CalibrationDataReader):
         def __init__(self):
-            self.files = iter(("bailu-09.wav", "english.wav", "mandarin.wav"))
+            self.files = iter(("reference.wav", "english.wav", "mandarin.wav"))
 
         def get_next(self):
             name = next(self.files, None)

@@ -1098,8 +1098,8 @@ mod semantic_tests {
         let bundle = std::env::var_os("GSV_TEST_BUNDLE").unwrap();
         let mut model = TTSModel::from_bundle_lazy_reference(Path::new(&bundle))?;
         model.process_reference_sync(
-            Path::new("doc/audio/bailu-09.wav"),
-            include_str!("../doc/audio/bailu-09.txt").trim(),
+            Path::new("doc/audio/reference.wav"),
+            include_str!("../doc/audio/reference.txt").trim(),
             LangId::Auto,
         )?;
         let reference = model.reference_data().unwrap();

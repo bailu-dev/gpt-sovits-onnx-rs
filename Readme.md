@@ -8,7 +8,7 @@
 
 项目包含 ONNX 导出工具、Rust 推理库和命令行示例。推理库使用 ONNX Runtime，支持 x86-64 和 arm64 CPU。
 
-[听原声](doc/audio/bailu-09.wav) · [四种语言试听](#音频试听) · [性能对比](#cpu-性能) · [Android 真机](#android-真机构建与使用) · [Rust 接口](#rust-接口)
+[听原声](doc/audio/reference.wav) · [四种语言试听](#音频试听) · [性能对比](#cpu-性能) · [Android 真机](#android-真机构建与使用) · [Rust 接口](#rust-接口)
 
 ## 如何选择模型
 
@@ -22,7 +22,7 @@
 
 ### 快速开始
 
-下面用项目自带的[白露录音](doc/audio/bailu-09.wav)和[对应文字](doc/audio/bailu-09.txt)生成 `v2pro.wav`。请在同一个终端里，从项目根目录依次运行两段命令。macOS 需要稳定版 Rust、CMake、Xcode Command Line Tools 和 `uvx`。
+下面用项目自带的[参考录音](doc/audio/reference.wav)和[对应文字](doc/audio/reference.txt)生成 `v2pro.wav`。请在同一个终端里，从项目根目录依次运行两段命令。macOS 需要稳定版 Rust、CMake、Xcode Command Line Tools 和 `uvx`。
 
 **1. 下载模型包。** 默认使用 `PRESET=quality`。想试试体积更小的 Mobile，可以把第一行改成 `PRESET=mobile`。
 
@@ -39,7 +39,7 @@ uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
 ```bash
 cargo run --release --example gpt_sovits_demo -- \
   --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v2pro.wav
 ```
 
@@ -51,7 +51,7 @@ cargo run --release --example gpt_sovits_demo -- \
 
 ### 音频试听
 
-四段试听都用项目的白露参考音和 V2Pro Quality 模型流式合成。粤语使用 `--lang yue`。
+四段试听都用项目自带的参考录音和 V2Pro Quality 模型流式合成。粤语使用 `--lang yue`。
 
 | 语言 | 朗读文本 | 音频 |
 | --- | --- | --- |
@@ -86,7 +86,7 @@ MODEL_DIR="$PWD/models/gpt-sovits/V2Pro-quality"
 V5_DIR="$PWD/models/gpt-sovits/V5Turbo-quality"
 cargo run --release --example gpt_sovits_demo -- \
   --model-path "$MODEL_DIR" --v5-fast "$V5_DIR" \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --seed 42 --temperature 0.6 \
   --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v5.wav
 ```
@@ -120,7 +120,7 @@ cargo run --release --example gpt_sovits_demo -- \
 
 S25 的 28 次 V5 增量流式请求中，有一次模拟播放出现卡顿，合计 110 毫秒。[完整对比](doc/v5_comparison.md)还包括内存占用、发音和音色相似度。另见 [Mac 复杂文本测试](doc/v5_comparison.md#harder-mac-examples)。
 
-### 白露本地服务中的 V2Pro Mobile
+### 本地语音服务中的 V2Pro Mobile
 
 本组测试从发出本地 HTTP 请求开始计时，到收到首段 PCM 为止。每个版本预热后运行 25 条普通话文本各两轮。首句能一次渲染完时，服务优先交付首段音频。
 
@@ -136,7 +136,7 @@ S25 Ultra 上，20 次首句较短的多句回复全部更早返回首包，平�
 
 这组测试使用另一套文本，生成音频的时长包含额外停顿。
 
-2026 年 12 月 18 日，两台设备使用相同的 V2Pro 增量模型包和白露 09 参考音。每个预设
+2026 年 12 月 18 日，两台设备使用相同的 V2Pro 增量模型包和参考录音。每个预设
 热机测量 25 条普通话文本各两轮，首块从 8 个语义 token 起步。默认预设为 Quality。
 
 | 设备 | 预设 | 平均首包 | 首包 P90 | 总 RTF | 实时倍速 | 峰值 RSS |
@@ -161,7 +161,7 @@ Mobile 比 Quality 平均早 380 ms 返回首块 PCM，峰值 RSS 低 431 MiB。
 | Mobile | 1.32%（24/1,822） | 0.8495 | [试听 WAV](doc/audio/s25-mobile.wav) |
 | Quality | 1.21%（22/1,822） | 0.8553 | [试听 WAV](doc/audio/s25-quality.wav) |
 
-每个预设在手机上生成 50 段音频，在 Mac 上用 Qwen3-ASR 回转写，并用 `sv.onnx` 与白露 09 参考音
+每个预设在手机上生成 50 段音频，在 Mac 上用 Qwen3-ASR 回转写，并用 `sv.onnx` 与参考录音
 比较音色。字错率也受识别误差影响。两段试听里的“坐一会儿”都听起来像“坐一块”。
 
 后续的 [V2Pro Mobile 发音对比](doc/v2_mobile_pronunciation.md)覆盖了“一会儿”的读音修复、数字读法和显式停顿。Mac 和 S25 Ultra 均通过 72 项测试，报告内附[逐条结果](doc/benchmarks/v2-mobile-pronunciation.csv)。
@@ -239,7 +239,7 @@ Mobile 比 Quality 平均早 380 ms 返回首块 PCM，峰值 RSS 低 431 MiB。
 ./scripts/prepare_japanese_dictionary.sh "$MODEL_DIR"
 cargo run --release --example gpt_sovits_demo -- \
   --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 --lang ja --ref-lang auto \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --text '雨がやんだあと、私たちは川沿いをゆっくり歩きました。灯台の光が、静かな水面に映っていました。' \
   --output japanese.wav
 ```
@@ -258,7 +258,7 @@ cargo run --release --example gpt_sovits_demo -- \
 
 ### V2Pro Mobile
 
-[Android TTS Demo](https://github.com/bailu-dev/gpt-sovits-android-tts) 是基于 Kotlin 和 Compose
+`gpt-sovits-android-tts` 是基于 Kotlin 和 Compose
 Material 3 的示例应用。可以用 V2Pro Mobile 模型试听文字、切换参考音、比较流式与整段合成的
 推理耗时，也可以设为 Android 的系统 TTS 引擎。Demo 的 README 提供 APK 构建和模型部署步骤。
 
@@ -284,11 +284,11 @@ DEVICE_DIR=$(adb shell 'mktemp -d /data/local/tmp/gpt-sovits.XXXXXX' | tr -d '\r
 adb push target/android/gpt_sovits_demo "$DEVICE_DIR/gpt_sovits_demo"
 adb push target/android/lib "$DEVICE_DIR/lib"
 adb push "$MODEL_DIR" "$DEVICE_DIR/models"
-adb push doc/audio/bailu-09.wav "$DEVICE_DIR/ref.wav"
+adb push doc/audio/reference.wav "$DEVICE_DIR/ref.wav"
 adb shell "chmod 700 '$DEVICE_DIR/gpt_sovits_demo'"
 adb shell "LD_LIBRARY_PATH='$DEVICE_DIR/lib' '$DEVICE_DIR/gpt_sovits_demo' \
   --ort-library '$DEVICE_DIR/lib/libonnxruntime.so' --model-path '$DEVICE_DIR/models' \
-  --ref-audio '$DEVICE_DIR/ref.wav' --ref-text '$(cat doc/audio/bailu-09.txt)' \
+  --ref-audio '$DEVICE_DIR/ref.wav' --ref-text '$(cat doc/audio/reference.txt)' \
   --stream --text '这段声音由 Android 设备生成。' --output '$DEVICE_DIR/speech.wav'"
 adb pull "$DEVICE_DIR/speech.wav" target/android/speech.wav
 ```
@@ -324,7 +324,7 @@ model.process_reference_sync(wav, transcript, LangId::Auto)?;
 
 V2 命令行和按需加载接口在参考音处理结束后释放参考会话。桌面端各构造函数默认使用两个
 GPT 逐 token 解码线程，可通过 `--decoder-threads` 或 `*_with_decoder_threads` 调整。
-Android 命令行、JNI 示例和白露服务各自在进程内为所有会话共用 4 个 ONNX Runtime 线程。
+Android 命令行、JNI 示例和本地语音服务各自在进程内为所有会话共用 4 个 ONNX Runtime 线程。
 启用 `shared-ort-pool` 的自定义宿主可自行设置线程数。参见[桌面端](doc/v2_mobile_server.md)
 和 [Galaxy S25 Ultra](doc/v2_mobile_s25.md) 实测。
 

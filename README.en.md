@@ -8,7 +8,7 @@ Provide a short recording and its transcript. [GPT-SoVITS](https://github.com/RV
 
 This project includes ONNX export tools, a Rust library and a command-line demo. The library uses ONNX Runtime on x86-64 and arm64 CPUs.
 
-[Hear the reference voice](doc/audio/bailu-09.wav) · [Listen in four languages](#audio-samples) · [Compare models](#cpu-benchmarks) · [Android](#build-and-run-on-android) · [Rust API](#rust-api)
+[Hear the reference voice](doc/audio/reference.wav) · [Listen in four languages](#audio-samples) · [Compare models](#cpu-benchmarks) · [Android](#build-and-run-on-android) · [Rust API](#rust-api)
 
 ## Which model should I use?
 
@@ -22,7 +22,7 @@ This project includes ONNX export tools, a Rust library and a command-line demo.
 
 ### Quick start
 
-This example generates `v2pro.wav` using the bundled [recording](doc/audio/bailu-09.wav) and [transcript](doc/audio/bailu-09.txt). Run both blocks in the same shell from the repository root. On macOS, install stable Rust, CMake, Xcode Command Line Tools and `uvx`.
+This example generates `v2pro.wav` using the bundled [recording](doc/audio/reference.wav) and [transcript](doc/audio/reference.txt). Run both blocks in the same shell from the repository root. On macOS, install stable Rust, CMake, Xcode Command Line Tools and `uvx`.
 
 **1. Download a model bundle.** Leave `PRESET=quality` for the default model or change it to `PRESET=mobile` for the smaller bundle.
 
@@ -39,7 +39,7 @@ uvx --from huggingface_hub hf download mikv39/gpt-sovits-onnx-custom \
 ```bash
 cargo run --release --example gpt_sovits_demo -- \
   --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v2pro.wav
 ```
 
@@ -51,7 +51,7 @@ Keep the [downloaded bundle](https://huggingface.co/mikv39/gpt-sovits-onnx-custo
 
 ### Audio samples
 
-All four samples use the project's Bailu reference recording and the V2Pro
+All four samples use the bundled reference recording and the V2Pro
 Quality bundle in streaming mode. The Cantonese sample uses `--lang yue`.
 
 | Language | Text | Audio |
@@ -87,7 +87,7 @@ MODEL_DIR="$PWD/models/gpt-sovits/V2Pro-quality"
 V5_DIR="$PWD/models/gpt-sovits/V5Turbo-quality"
 cargo run --release --example gpt_sovits_demo -- \
   --model-path "$MODEL_DIR" --v5-fast "$V5_DIR" \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --seed 42 --temperature 0.6 \
   --text '等雨停下来以后，我们沿着河边走到灯塔。' --output v5.wav
 ```
@@ -121,7 +121,7 @@ For long sentences, incremental mode can start much sooner. It uses one second o
 
 On the S25, one of 28 incremental V5 requests had simulated playback gaps totaling 110 ms. The [full comparison](doc/v5_comparison.md) covers memory use, pronunciation and voice similarity. A separate [Mac test](doc/v5_comparison.md#harder-mac-examples) covers nine harder prompts.
 
-### V2Pro Mobile in the Bailu server
+### V2Pro Mobile in the local speech server
 
 The server test timed local HTTP requests through delivery of the first PCM bytes.
 Each build ran 25 Mandarin prompts twice after warm-up. The server prioritizes
@@ -142,7 +142,7 @@ by 60 ms on average. A separate two-thread decoder averaged 413 ms across all
 This separate run uses different prompts and includes added pauses in the audio duration.
 
 On December 18, 2026, both devices used the same incremental V2Pro bundles and
-Bailu 09 reference. Each preset ran the same 25 Mandarin prompts twice after
+the same reference recording. Each preset ran the same 25 Mandarin prompts twice after
 warm-up, starting with 8 semantic tokens. Quality is the default preset.
 
 | Device | Preset | Mean TTFA | P90 TTFA | Aggregate RTF | Speed vs. real time | Peak RSS |
@@ -172,8 +172,8 @@ edits across 1,822 reference characters.
 | Quality | 1.21% (22/1,822) | 0.8553 | [Listen to WAV](doc/audio/s25-quality.wav) |
 
 The phone generated 50 clips per preset. On the Mac, we transcribed them with
-Qwen3-ASR and compared each speaker embedding from `sv.onnx` with the Bailu 09
-reference. Recognition errors also affect the character error rate. In both
+Qwen3-ASR and compared each speaker embedding from `sv.onnx` with the bundled
+reference recording. Recognition errors also affect the character error rate. In both
 samples, “坐一会儿” sounds like “坐一块”.
 
 A later [V2Pro Mobile pronunciation study](doc/v2_mobile_pronunciation.md)
@@ -270,7 +270,7 @@ For V5, set `MODEL_DIR` to the V2Pro Quality directory and replace `--block-toke
 ./scripts/prepare_japanese_dictionary.sh "$MODEL_DIR"
 cargo run --release --example gpt_sovits_demo -- \
   --model-path "$MODEL_DIR" --stream --block-tokens 8 --seed 42 --lang ja --ref-lang auto \
-  --ref-audio doc/audio/bailu-09.wav --ref-text "$(cat doc/audio/bailu-09.txt)" \
+  --ref-audio doc/audio/reference.wav --ref-text "$(cat doc/audio/reference.txt)" \
   --text '雨がやんだあと、私たちは川沿いをゆっくり歩きました。灯台の光が、静かな水面に映っていました。' \
   --output japanese.wav
 ```
@@ -293,7 +293,7 @@ which defaults to `auto`. In Rust, use `LangId::Auto` or `LangId::Japanese`.
 
 ### V2Pro Mobile
 
-The [Android TTS Demo](https://github.com/bailu-dev/gpt-sovits-android-tts/blob/main/README.en.md) is a
+The `gpt-sovits-android-tts` demo is a
 Kotlin and Compose Material 3 app for the V2Pro Mobile bundle. Enter text,
 switch reference voices, compare streaming and whole-utterance inference times,
 or set it as the Android system TTS engine. Its README covers building the APK
@@ -323,11 +323,11 @@ DEVICE_DIR=$(adb shell 'mktemp -d /data/local/tmp/gpt-sovits.XXXXXX' | tr -d '\r
 adb push target/android/gpt_sovits_demo "$DEVICE_DIR/gpt_sovits_demo"
 adb push target/android/lib "$DEVICE_DIR/lib"
 adb push "$MODEL_DIR" "$DEVICE_DIR/models"
-adb push doc/audio/bailu-09.wav "$DEVICE_DIR/ref.wav"
+adb push doc/audio/reference.wav "$DEVICE_DIR/ref.wav"
 adb shell "chmod 700 '$DEVICE_DIR/gpt_sovits_demo'"
 adb shell "LD_LIBRARY_PATH='$DEVICE_DIR/lib' '$DEVICE_DIR/gpt_sovits_demo' \
   --ort-library '$DEVICE_DIR/lib/libonnxruntime.so' --model-path '$DEVICE_DIR/models' \
-  --ref-audio '$DEVICE_DIR/ref.wav' --ref-text '$(cat doc/audio/bailu-09.txt)' \
+  --ref-audio '$DEVICE_DIR/ref.wav' --ref-text '$(cat doc/audio/reference.txt)' \
   --stream --text 'This speech was generated on an Android device.' --output '$DEVICE_DIR/speech.wav'"
 adb pull "$DEVICE_DIR/speech.wav" target/android/speech.wav
 ```
@@ -368,7 +368,7 @@ model.process_reference_sync(wav, transcript, LangId::Auto)?;
 The V2 CLI and lazy loader release reference sessions after preparation.
 Desktop constructors default to two threads for the per-token GPT decoder.
 Use `--decoder-threads` or a `*_with_decoder_threads` constructor to override it.
-The Android CLI, JNI example and Bailu server share four ONNX Runtime threads
+The Android CLI, JNI example and local speech server share four ONNX Runtime threads
 across sessions within each process. Custom hosts using `shared-ort-pool`
 choose their own pool size. See the [desktop](doc/v2_mobile_server.md) and
 [Galaxy S25 Ultra](doc/v2_mobile_s25.md) measurements.
