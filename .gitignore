@@ -1,8 +1,40 @@
 *.onnx
 Cargo.lock
 /target
+
+# Keep new audio samples local.
+/doc/audio/
 *.wav
-!/doc/audio/*.wav
+*.flac
+*.mp3
+*.ogg
+*.opus
+*.m4a
+*.aac
+*.aif
+*.aiff
+*.pcm
+
+# Generated test and benchmark results
+/doc/benchmarks/
+scripts/reports/
+results/
+test-results/
+test_results/
+benchmark-results/
+benchmark_results/
+*results.csv
+*results.tsv
+*results.json
+*results.jsonl
+*results.xml
+*results.txt
+*results.md
+benchmark*.csv
+timings.csv
+junit*.xml
+*.log
+
 onnxruntime-1.22.0/
 *.tar
 *.gz
@@ -10,6 +42,5 @@ MNN*
 .vscode/
 onnx_build/
 gpt-sovits-upstream/
-scripts/reports/
 
 /models/gpt-sovits/
