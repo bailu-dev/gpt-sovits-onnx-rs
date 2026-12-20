@@ -8,15 +8,39 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::preprocessor::{
     en::normalize::expand_initials,
     lang::Lang,
+    lang_segment::is_han,
     num::expand_zh,
     seg::replace_consecutive_punctuation,
     zh::number_normalization::{normalize_numbers, spoken_symbol},
 };
 
+pub(super) fn english_context(before: &str, after: &str, fallback: bool) -> bool {
+    let in_sentence =
+        |c: &char| !matches!(c, '。' | '.' | '!' | '！' | '?' | '？' | ';' | '；' | '\n');
+    let language = |c: &char| is_han(*c) || c.is_ascii_alphabetic();
+    before
+        .chars()
+        .rev()
+        .take(96)
+        .take_while(in_sentence)
+        .find(language)
+        .or_else(|| {
+            after
+                .chars()
+                .take(96)
+                .take_while(in_sentence)
+                .find(language)
+        })
+        .map_or(fallback, |c| c.is_ascii_alphabetic())
+}
+
 /// Resolve structured text before any sentence boundaries or language decisions.
 /// Both reference prompts and synthesized text pass through this ordering.
 pub(super) fn prepare_for_speech(text: &str) -> Cow<'_, str> {
     let mut prepared = super::identifiers::expand(text);
+    if let Cow::Owned(expanded) = super::zh::number_normalization::expand_structured(&prepared) {
+        prepared = Cow::Owned(expanded);
+    }
     if let Cow::Owned(expanded) = super::math::expand(&prepared) {
         prepared = Cow::Owned(expanded);
     }

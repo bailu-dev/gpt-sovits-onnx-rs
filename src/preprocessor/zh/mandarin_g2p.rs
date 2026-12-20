@@ -184,7 +184,7 @@ pub fn g2p_mandarin(text: &str, g2pw: &mut G2PW, jieba: &Jieba) -> G2pResult {
         let mut finals: Vec<Vec<String>> = Vec::new();
         let mut pre_word_length = 0usize;
 
-        for (word, pos) in seg_cut {
+        for (i, (word, pos)) in seg_cut.iter().enumerate() {
             let now_word_length = pre_word_length + word.chars().count();
             if pos == "eng" {
                 pre_word_length = now_word_length;
@@ -192,7 +192,20 @@ pub fn g2p_mandarin(text: &str, g2pw: &mut G2PW, jieba: &Jieba) -> G2pResult {
             }
 
             let mut word_pinyins: Vec<String> = pinyins[pre_word_length..now_word_length].to_vec();
-            word_pinyins = correct_pronunciation(&word, word_pinyins);
+            word_pinyins = correct_pronunciation(word, word_pinyins);
+            // Simplified 干 covers both 幹 (work) and 乾 (dry). Prefer the
+            // verb before a measure complement, preserving lexical compounds.
+            if (word == "干" || (pos == "x" && word.ends_with('干')))
+                && !PP_DICT.contains_key(word)
+                && match &seg_cut[i + 1..] {
+                    [(particle, _), (_, tag), ..] if particle == "了" => tag == "m",
+                    [(_, tag), ..] => tag == "m",
+                    [] => false,
+                }
+                && let Some(last) = word_pinyins.last_mut()
+            {
+                *last = "gan4".to_owned();
+            }
 
             let mut sub_initials = Vec::new();
             let mut sub_finals = Vec::new();
@@ -211,8 +224,8 @@ pub fn g2p_mandarin(text: &str, g2pw: &mut G2PW, jieba: &Jieba) -> G2pResult {
             }
 
             pre_word_length = now_word_length;
-            let sub_finals = tone_modifier.modified_tone(&word, &pos, sub_finals, jieba);
-            let (sub_initials, sub_finals) = merge_erhua(sub_initials, sub_finals, &word, &pos);
+            let sub_finals = tone_modifier.modified_tone(word, pos, sub_finals, jieba);
+            let (sub_initials, sub_finals) = merge_erhua(sub_initials, sub_finals, word, pos);
             initials.push(sub_initials);
             finals.push(sub_finals);
         }
@@ -352,6 +365,13 @@ fn looks_like_syllable_pair(initial: &str, final_tone: &str) -> bool {
 fn correct_pronunciation(word: &str, mut word_pinyins: Vec<String>) -> Vec<String> {
     if let Some(fixed) = PP_DICT.get(word) {
         return fixed.clone();
+    }
+    // Jieba can group the duration suffix with a preceding verb, e.g. 等会儿.
+    if word.ends_with("会儿")
+        && let Some(suffix) = PP_DICT.get("会儿")
+    {
+        let start = word_pinyins.len() - suffix.len();
+        word_pinyins[start..].clone_from_slice(suffix);
     }
     let chars: Vec<char> = word.chars().collect();
     for (idx, c) in chars.iter().enumerate() {

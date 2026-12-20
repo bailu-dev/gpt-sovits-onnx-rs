@@ -122,7 +122,7 @@ impl G2PW {
             .tokenizers
             .as_ref()
             .unwrap()
-            .encode(context.as_str(), true)
+            .encode_char_offsets(context.as_str(), true)
             .map_err(|e| anyhow::anyhow!("encode error: {}", e))?;
         let input_ids = c.get_ids().iter().map(|x| *x as i64).collect::<Vec<i64>>();
         let token_type_ids = vec![0i64; input_ids.len()];
@@ -130,6 +130,8 @@ impl G2PW {
 
         let mut phoneme_masks = vec![];
         let mut pre_data = vec![];
+        let token_rows = character_tokens(&c, context.chars().count());
+        let mut query_chars = Vec::new();
         let mut query_id = vec![];
         let mut chars_id = vec![];
 
@@ -138,8 +140,10 @@ impl G2PW {
                 pre_data.push(G2PWOut::Pinyin(mono.phone.clone()));
             } else if let Some(poly) = DICT_POLY_CHARS.get(&c) {
                 pre_data.push(G2PWOut::Pinyin("".to_owned()));
-                // 这个位置是 tokens 的位置，它的前后添加了 '[CLS]' 和 '[SEP]' 两个特殊字符
-                query_id.push((i + 1) as i64);
+                let token =
+                    token_rows[i].ok_or_else(|| anyhow::anyhow!("Missing G2PW token for {c}"))?;
+                query_id.push(token as i64);
+                query_chars.push(i);
                 chars_id.push(poly.index as i64);
                 let mut phoneme_mask = vec![0f32; POLY_LABLES.len()];
                 for (_, i) in &poly.phones {
@@ -196,9 +200,9 @@ impl G2PW {
                 probs.dim() == (positions.len(), label_count),
                 "unexpected G2PW output shape"
             );
-            for (&position, row) in positions.iter().zip(probs.rows()) {
+            for (&position, row) in query_chars[start..end].iter().zip(probs.rows()) {
                 let (_, label) = argmax(&row.insert_axis(Axis(0)).into_dyn());
-                pre_data[position as usize - 1] = G2PWOut::Pinyin(POLY_LABLES[label].clone());
+                pre_data[position] = G2PWOut::Pinyin(POLY_LABLES[label].clone());
             }
         }
 

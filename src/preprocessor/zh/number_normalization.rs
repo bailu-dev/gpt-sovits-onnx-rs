@@ -2,16 +2,21 @@
 use jieba_rs::Jieba;
 use once_cell::sync::Lazy;
 use regex::{Captures, Regex};
+use std::borrow::Cow;
 
-use crate::preprocessor::num::expand_zh;
+use crate::preprocessor::{lang::contains_kana, num::expand_zh, text_normalize::english_context};
 
 const NUMBER: &str = r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)";
-const CLOCK: &str = r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?";
+const CLOCK: &str = r"(?:[01]?[0-9]|2[0-3])[:：][0-5][0-9](?:[:：][0-5][0-9])?";
 const MEASURES: &[(&str, &str)] = &[
     ("cm2", "平方厘米"),
     ("cm²", "平方厘米"),
     ("cm3", "立方厘米"),
     ("cm³", "立方厘米"),
+    ("min", "分钟"),
+    ("h", "小时"),
+    ("mA", "毫安"),
+    ("V", "伏特"),
     ("ms", "毫秒"),
     ("GHz", "吉赫兹"),
     ("MHz", "兆赫兹"),
@@ -32,10 +37,99 @@ const MEASURES: &[(&str, &str)] = &[
     ("m", "米"),
     ("s", "秒"),
 ];
-const QUANTIFIERS: &str = r"(?:吉赫兹|兆赫兹|千赫兹|赫兹|平方厘米|立方厘米|平方米|立方米|分贝|毫秒|小时|(?:[千毫微]克)|(?:[千分厘毫微]米)|(?:亿|千万|百万|万|千|百|十)?吨|(?:亿|千万|百万|万|千|百|美)?元|(?:亿|千万|百万|万|千|百)?块|[帧次章倍部处台架枚趟幅平方堵间床株批项例列篇栋注亩封艘把目套段人所朵匹张座回场尾条个首阙阵网炮顶丘棵只支袭辆挑担颗壳窠曲墙群腔砣客贯扎捆刀令打手罗坡山岭江溪钟队单双对出口头脚板跳枝件贴针线管名位身堂课本页家户层丝毫厘分钱两斤铢石钧锱忽寸尺丈里寻常铺程米撮勺合升斗盘碗碟叠桶笼盆盒杯斛锅簋篮罐瓶壶卮盏箩箱煲啖袋钵年月日号季刻时周天秒旬纪岁世更夜春夏秋冬代伏辈丸泡粒幢堆根道面片角毛亿万千百])";
+const QUANTIFIERS: &str = r"(?:吉赫兹|兆赫兹|千赫兹|赫兹|平方厘米|立方厘米|平方米|立方米|分贝|毫秒|小时|分钟|毫安|安培|伏特|(?:[千毫微]克)|(?:[千分厘毫微]米)|(?:亿|千万|百万|万|千|百|十)?吨|(?:亿|千万|百万|万|千|百|美)?元|(?:亿|千万|百万|万|千|百)?块|[帧次章倍部处台架枚趟幅平方堵间床株批项例列篇栋注亩封艘把目套段人所朵匹张座回场尾条个首阙阵网炮顶丘棵只支袭辆挑担颗壳窠曲墙群腔砣客贯扎捆刀令打手罗坡山岭江溪钟队单双对出口头脚板跳枝件贴针线管名位身堂课本页家户层丝毫厘分钱两斤铢石钧锱忽寸尺丈里寻常铺程米撮勺合升斗盘碗碟叠桶笼盆盒杯斛锅簋篮罐瓶壶卮盏箩箱煲啖袋钵年月日号季刻时周天秒旬纪岁世更夜春夏秋冬代伏辈丸泡粒幢堆根道面片角毛亿万千百])";
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid Mandarin normalization regex")
+}
+
+// Resolve these before removing whitespace or interpreting "-" as subtraction.
+// A date followed by a clock otherwise joins the day and hour into one number.
+static STRUCTURED: Lazy<Regex> = Lazy::new(|| {
+    regex(&format!(
+        r"(?x)
+        (?P<date>[0-9]{{4}})([-/.])(1[0-2]|0?[1-9])([-/.])(3[01]|[12][0-9]|0?[1-9])
+            [\x20\t]+(?P<clock>{CLOCK})
+        | (?P<lo>{NUMBER})[\x20\t]*(?P<unit>%|摄氏度|℃|°C)?[\x20\t]*[-~～–]
+            [\x20\t]*(?P<hi>{NUMBER})[\x20\t]*(?P<end>%|摄氏度|℃|°C)
+        | (?P<from>{NUMBER})[\x20\t]*[-~～–][\x20\t]*(?P<to>{NUMBER})[\x20\t]*
+            (?P<measure>分钟|小时|秒钟|毫秒|秒|天|周|个月|千米|公里|米|千克|公斤)
+        | (?P<rate>{NUMBER})[\x20\t]*(?P<speed>km/h|m/s)"
+    ))
+});
+
+pub(in crate::preprocessor) fn expand_structured(text: &str) -> Cow<'_, str> {
+    if !text.contains(['-', '~', '～', '–', ':', '：', '/']) || contains_kana(text) {
+        return Cow::Borrowed(text);
+    }
+    STRUCTURED.replace_all(text, |c: &Captures<'_>| {
+        let m = c.get(0).unwrap();
+        let before = &text[..m.start()];
+        let after = &text[m.end()..];
+        if before.ends_with(|v: char| v.is_ascii_alphanumeric() || v == '.')
+            || after.starts_with(|v: char| v.is_ascii_alphanumeric())
+            || before.trim_end().ends_with('=')
+            || after.trim_start().starts_with('=')
+        {
+            return m.as_str().to_owned();
+        }
+        let english = english_context(before, after, false);
+        if c.name("date").is_some() {
+            if english || c[2] != c[4] {
+                return m.as_str().to_owned();
+            }
+            // Keep the clock available for time ranges in normalize_numbers.
+            return format!("{}{}", date_text(c), c["clock"].replace('：', ":"));
+        }
+        // Resolve unit-qualified ranges before the arithmetic pass sees a minus.
+        if let Some(unit) = c.name("measure") {
+            if english || before.ends_with(['-', ':', '：']) {
+                return m.as_str().to_owned();
+            }
+            return format!("{}到{}{}", &c["from"], &c["to"], unit.as_str());
+        }
+        if let Some(unit) = c.name("speed") {
+            if english {
+                return m.as_str().to_owned();
+            }
+            let (time, distance) = if unit.as_str() == "km/h" {
+                ("小时", "千米")
+            } else {
+                ("秒", "米")
+            };
+            return format!("每{time}{}{distance}", &c["rate"]);
+        }
+        let percent = &c["end"] == "%";
+        if c.name("unit")
+            .is_some_and(|u| (u.as_str() == "%") != percent)
+        {
+            return m.as_str().to_owned();
+        }
+        if english {
+            let unit = if percent { "%" } else { "°C" };
+            let first_unit = if percent { "%" } else { "" };
+            return format!("{}{first_unit} to {}{unit}", &c["lo"], &c["hi"]);
+        }
+        if percent {
+            let read = |n: &str| {
+                let (sign, value) = n.strip_prefix('-').map_or(("", n), |x| ("负", x));
+                format!("{sign}百分之{}", number_text(value))
+            };
+            format!("{}到{}", read(&c["lo"]), read(&c["hi"]))
+        } else {
+            let read = |n: &str| number_text(n).replace('负', "零下");
+            format!("{}到{}摄氏度", read(&c["lo"]), read(&c["hi"]))
+        }
+    })
+}
+
+fn date_text(c: &Captures<'_>) -> String {
+    format!(
+        "{}年{}月{}日",
+        digits(&c[1], false),
+        expand_zh(&c[3]),
+        expand_zh(&c[5])
+    )
 }
 
 static DOLLAR: Lazy<Regex> = Lazy::new(|| regex(r"\$([0-9]+(?:\.[0-9]+)?)"));
@@ -156,12 +250,7 @@ pub(in crate::preprocessor) fn normalize_numbers(text: &str, jieba: &Jieba) -> S
         if c[2] != c[4] {
             return c[0].to_owned();
         }
-        format!(
-            "{}年{}月{}日",
-            digits(&c[1], false),
-            expand_zh(&c[3]),
-            expand_zh(&c[5])
-        )
+        date_text(c)
     });
     let text = YEAR.replace_all(&text, |c: &Captures<'_>| {
         if matches!(c[1].len(), 2 | 4) {
@@ -306,7 +395,7 @@ fn normalize_operators(text: &str) -> String {
 }
 
 fn time(value: &str) -> String {
-    let mut fields = value.split(':');
+    let mut fields = value.split([':', '：']);
     let hour = fields.next().unwrap();
     let minute = fields.next().unwrap();
     let mut result = format!("{}点", expand_zh(hour));

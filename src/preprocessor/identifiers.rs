@@ -14,10 +14,12 @@ static TECHNICAL: Lazy<Regex> = Lazy::new(|| {
             [a-z0-9._/:?&=%+@\#~\-]*
         )
         |
+        (?P<endpoint>\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?u:[:：])[0-9]{1,5}\b)
+        |
         (?P<label>
-            \b(?:imei(?:\x20+number)?|pair(?:ing)?[\x20-]+code|verification\x20+code
+            \b(?:imei(?:\x20+number)?|meeting\x20+id|pair(?:ing)?[\x20-]+code|verification\x20+code
                 |passcode|code|(?:pin|otp)(?:\x20+code)?)\b
-            |(?u:配对码|配對碼|配对代码|配對代碼|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|安全码|安全碼|串号|串號)
+            |(?u:配对码|配對碼|配对代码|配對代碼|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|安全码|安全碼|串号|串號|会议号|會議號)
         )
         (?P<join>[\x20\t]*(?u:[号號])?[\x20\t]*(?:is\b|(?u:[是为為]))?[\x20\t]*(?:[:=]|(?u:：))?[\x20\t]*)
         (?P<value>
@@ -28,9 +30,18 @@ static TECHNICAL: Lazy<Regex> = Lazy::new(|| {
 });
 
 pub(super) fn expand(text: &str) -> Cow<'_, str> {
-    // Match the same Latin letters and digits as the downstream tokenizer.
-    if text.contains(|c| matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '＋' | '－' | '＝' | '＊' | '／' | '＾' | '＜' | '＞')) {
-        let narrow = super::text_normalize::normalize_width(text);
+    // Only fold characters used inside technical values. Sentence punctuation
+    // still carries language and pause information for the splitter.
+    let technical = |c| matches!(c, '％' | '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '＋' | '－' | '＝' | '＊' | '／' | '＾' | '＜' | '＞' | '．' | '　');
+    if text.contains(technical) {
+        let narrow: String = text
+            .chars()
+            .map(|c| match c {
+                '　' => ' ',
+                c if technical(c) => char::from_u32(c as u32 - 0xFEE0).unwrap(),
+                _ => c,
+            })
+            .collect();
         return Cow::Owned(expand_ascii(&narrow).into_owned());
     }
     expand_ascii(text)
@@ -40,6 +51,30 @@ fn expand_ascii(text: &str) -> Cow<'_, str> {
     TECHNICAL.replace_all(text, |caps: &Captures<'_>| {
         if let Some(address) = caps.name("address") {
             return read_address(address.as_str());
+        }
+        if let Some(endpoint) = caps.name("endpoint") {
+            let raw = endpoint.as_str();
+            if raw
+                .replace('：', ":")
+                .parse::<std::net::SocketAddrV4>()
+                .is_err()
+            {
+                return raw.to_owned();
+            }
+            let before = &text[..endpoint.start()];
+            let after = &text[endpoint.end()..];
+            let (ip, port) = raw.split_once([':', '：']).unwrap();
+            if super::text_normalize::english_context(before, after, false) {
+                let address = ip
+                    .split('.')
+                    .map(spell_code)
+                    .collect::<Vec<_>>()
+                    .join(" dot ");
+                return format!("{address}, port {}", spell_code(port));
+            }
+            let digits = |s| number_normalization::digits(s, false);
+            let address = ip.split('.').map(digits).collect::<Vec<_>>().join("点");
+            return format!("{address}，端口{}", digits(port));
         }
         let label = &caps["label"];
         let join = &caps["join"];

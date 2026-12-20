@@ -8,7 +8,7 @@ use regex::Regex;
 use super::{
     en::normalize::{ordinal, spoken_number},
     lang::contains_kana,
-    lang_segment::is_han,
+    text_normalize::english_context,
     zh::number_normalization::number_text,
 };
 
@@ -73,7 +73,11 @@ pub(super) fn expand(text: &str) -> Cow<'_, str> {
         {
             continue;
         }
-        let english = english_context(before, after, expr);
+        let english = english_context(
+            before,
+            after,
+            expr.contains(|c: char| c.is_ascii_alphabetic()),
+        );
         if let Some(reading) = read_expression(&parts, english) {
             out.push_str(&text[copied..start]);
             out.push_str(&reading);
@@ -104,29 +108,6 @@ fn looks_like_math(expr: &str) -> bool {
     expr.matches('-').count() == 1
         && (expr.contains(" - ")
             || expr.len() <= 5 && expr.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
-}
-
-fn english_context(before: &str, after: &str, expr: &str) -> bool {
-    let in_sentence =
-        |c: &char| !matches!(c, '。' | '.' | '!' | '！' | '?' | '？' | ';' | '；' | '\n');
-    let language = |c: &char| is_han(*c) || c.is_ascii_alphabetic();
-    before
-        .chars()
-        .rev()
-        .take(96)
-        .take_while(in_sentence)
-        .find(language)
-        .or_else(|| {
-            after
-                .chars()
-                .take(96)
-                .take_while(in_sentence)
-                .find(language)
-        })
-        .map_or_else(
-            || expr.contains(|c: char| c.is_ascii_alphabetic()),
-            |c| c.is_ascii_alphabetic(),
-        )
 }
 
 fn read_expression(parts: &[&str], en: bool) -> Option<String> {

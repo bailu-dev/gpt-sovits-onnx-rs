@@ -1,26 +1,36 @@
-// SP2/SP3 silence token injection after special-symbol commas.
+use crate::preprocessor::phone_symbol::get_phone_symbol;
+use ndarray::{Array2, s};
 
-use crate::preprocessor::{clean::SilenceTag, phone_symbol::get_phone_symbol};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SilenceTag {
+    /// Insertion point in the original phone sequence, just after the comma.
+    pub(crate) index: usize,
+    pub(crate) symbol: &'static str,
+}
 
-/// Insert SP2/SP3 after comma phonemes that replaced ￥ or ^ during cleaning.
-pub fn inject_silence_tokens(phone_ids: &mut Vec<i64>, tags: &[SilenceTag]) {
+/// Insert pauses at their original phone offsets, starting at the end.
+pub fn inject_silence_tokens(phones: &mut Vec<i64>, tags: &[SilenceTag]) {
+    for tag in tags.iter().rev() {
+        phones.insert(tag.index, get_phone_symbol(tag.symbol));
+    }
+}
+
+/// Copy the original features in runs, leaving one zero row for each pause.
+pub(super) fn align_silence_features(bert: Array2<f32>, tags: &[SilenceTag]) -> Array2<f32> {
     if tags.is_empty() {
-        return;
+        return bert;
     }
-    let comma_id = get_phone_symbol(",");
-    let mut tag_idx = 0;
-    let mut i = 0;
-    while i < phone_ids.len() && tag_idx < tags.len() {
-        if phone_ids[i] == comma_id {
-            let sp_id = match tags[tag_idx] {
-                SilenceTag::Sp2 => get_phone_symbol("SP2"),
-                SilenceTag::Sp3 => get_phone_symbol("SP3"),
-            };
-            phone_ids.insert(i + 1, sp_id);
-            i += 2;
-            tag_idx += 1;
-        } else {
-            i += 1;
-        }
+    let mut aligned = Array2::zeros((bert.nrows() + tags.len(), bert.ncols()));
+    let mut start = 0;
+    for (added, tag) in tags.iter().enumerate() {
+        let end = tag.index + added;
+        aligned
+            .slice_mut(s![start + added..end, ..])
+            .assign(&bert.slice(s![start..tag.index, ..]));
+        start = tag.index;
     }
+    aligned
+        .slice_mut(s![start + tags.len().., ..])
+        .assign(&bert.slice(s![start.., ..]));
+    aligned
 }

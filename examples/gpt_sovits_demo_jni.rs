@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+mod android_ort;
+
 use futures::StreamExt;
 use gpt_sovits_onnx_rs::*;
 use hound::WavWriter;
@@ -43,6 +46,16 @@ pub extern "system" fn Java_com_example_gpt_1sovits_1demo_MainActivity_initModel
     sv_path: JString,
 ) -> jlong {
     init_logging();
+    #[cfg(target_os = "android")]
+    {
+        let library = std::env::var_os("ORT_DYLIB_PATH")
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| "libonnxruntime.so".into());
+        if let Err(error) = android_ort::init(Path::new(&library)) {
+            let _ = env.throw_new("java/lang/RuntimeException", error.to_string());
+            return 0;
+        }
+    }
     // Convert JString to Rust String with error handling
     let g2p_w: String = match env.get_string(&g2p_w_path) {
         Ok(s) => s.into(),

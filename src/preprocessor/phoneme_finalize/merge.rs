@@ -6,10 +6,12 @@ use ndarray::{Array2, Axis, concatenate};
 
 use crate::preprocessor::{
     bert::BertModel,
-    clean::SilenceTag,
     g2p::SpanResult,
     lang::Lang,
-    phoneme_finalize::{silence::inject_silence_tokens, validate::validate_word2ph},
+    phoneme_finalize::{
+        silence::{SilenceTag, align_silence_features, inject_silence_tokens},
+        validate::validate_word2ph,
+    },
 };
 
 pub fn merge_span_results(
@@ -44,15 +46,6 @@ pub fn merge_span_results(
         bert_parts.push(bert_feat);
     }
 
-    inject_silence_tokens(&mut phone_ids, silence_tags);
-
-    let padding = phone_ids
-        .len()
-        .saturating_sub(bert_parts.iter().map(|b| b.shape()[0]).sum::<usize>());
-    if padding > 0 {
-        bert_parts.push(bert.get_bert("", &[], padding, Lang::En)?);
-    }
-
     let bert_merged = if bert_parts.len() == 1 {
         bert_parts.remove(0)
     } else if bert_parts.is_empty() {
@@ -63,6 +56,9 @@ pub fn merge_span_results(
             &bert_parts.iter().map(|a| a.view()).collect::<Vec<_>>(),
         )?
     };
+
+    inject_silence_tokens(&mut phone_ids, silence_tags);
+    let bert_merged = align_silence_features(bert_merged, silence_tags);
 
     if bert_merged.shape()[0] != phone_ids.len() {
         bail!(

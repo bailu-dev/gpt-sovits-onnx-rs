@@ -63,3 +63,18 @@ pub fn argmax(tensor: &ArrayView<f32, IxDyn>) -> (usize, usize) {
     }
     max_index
 }
+
+/// Map source characters to model rows, including the tokenizer's leading CLS.
+/// Whitespace may have no token and a wordpiece may cover multiple characters.
+pub(crate) fn character_tokens(
+    encoding: &tokenizers::Encoding,
+    count: usize,
+) -> Vec<Option<usize>> {
+    let mut rows = vec![None; count];
+    for (token, &(start, end)) in encoding.get_offsets().iter().enumerate() {
+        for slot in &mut rows[start..end] {
+            slot.get_or_insert(token);
+        }
+    }
+    rows
+}

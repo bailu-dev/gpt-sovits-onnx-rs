@@ -1,0 +1,9 @@
+run,ready_ms,first_pcm_ms,peak_mib,cpu_s
+before-launch1,1610.18,1803.11,2549.8,6.54
+after-launch1,1578.33,1816.65,2526.9,6.02
+after-launch2,1525.96,1724.47,2500.2,5.72
+before-launch2,1561.67,1743.81,2589.8,6.2
+after-launch3,1579.02,1809.22,2515.2,6.01
+before-launch3,1537.91,1716.76,2529.7,6.2
+before-launch4,1563.28,1742.61,2535.3,6.42
+after-launch4,1576.08,1766.6,2599.4,5.8

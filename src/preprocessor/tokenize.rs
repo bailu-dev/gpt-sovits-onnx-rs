@@ -17,7 +17,7 @@ pub(crate) static TOKEN_REGEX: Lazy<Regex> = Lazy::new(|| {
         °C | # Temperature suffix
         \p{Greek} |
         [.,!?;:()\[\]<>\-\"$/…~+×÷=⁰¹²³⁴-⁹ˣʸⁿ①-⑩℃\u{3001}\u{3002}\u{FF01}\u{FF1F}\u{FF1B}\u{FF1A}\u{FF0C}\u{2018}\u{2019}\u{201C}\u{201D}] | # Punctuation
-        [｡､%％] |
+        [｡､%％￥^] |
         \s+                      # Whitespace
         "#,
     )

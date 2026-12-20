@@ -29,7 +29,9 @@ static DIGIT_ONLY: Lazy<Regex> =
 static ASCII_WORD: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^[a-zA-Z]+(?:['-][a-zA-Z]+)*$").unwrap());
 
-const PUNCT_CHARS: &[char] = &['，', '。', '！', '？', ',', '.', '!', '?', '…', '､', '｡'];
+const PUNCT_CHARS: &[char] = &[
+    '，', '。', '！', '？', ',', '.', '!', '?', '…', '､', '｡', '￥', '^',
+];
 
 // Use Chinese pronouns, particles, simplified forms and common phrases as
 // evidence. Shared kanji such as 東京 keep the original Japanese line context.
@@ -138,6 +140,17 @@ fn attach_measure(spans: &mut Vec<(RawLang, String)>, token: &str, following: &s
         && !following.trim_start().starts_with(is_han)
     {
         return false;
+    }
+    // Keep ambiguous labels such as 3A intact outside electrical contexts.
+    if token == "A"
+        && previous.last().is_some_and(|(_, text)| {
+            ["电流", "输出", "输入"]
+                .iter()
+                .any(|suffix| text.trim_end().ends_with(suffix))
+        })
+    {
+        number.push_str("安培");
+        return true;
     }
     if is_numeric_unit(token) {
         number.push_str(token);

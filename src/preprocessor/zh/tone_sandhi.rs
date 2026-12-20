@@ -80,51 +80,31 @@ impl ToneSandhi {
             }
         }
 
-        if let Some(last) = finals.last_mut() {
-            if word.ends_with('吧')
-                || word.ends_with('呢')
-                || word.ends_with('哈')
-                || word.ends_with('啊')
-                || word.ends_with('呐')
-                || word.ends_with('噻')
-                || word.ends_with('嘛')
-                || word.ends_with('吖')
-                || word.ends_with('嗨')
-                || word.ends_with('呐')
-                || word.ends_with('哦')
-                || word.ends_with('哒')
-                || word.ends_with('额')
-                || word.ends_with('滴')
-                || word.ends_with('哩')
-                || word.ends_with('哟')
-                || word.ends_with('喽')
-                || word.ends_with('啰')
-                || word.ends_with('耶')
-                || word.ends_with('喔')
-                || word.ends_with('诶')
-            {
-                if last.len() >= 2 {
-                    last.truncate(last.len() - 1);
-                    last.push('5');
-                }
-            } else if word.ends_with('的') || word.ends_with('地') || word.ends_with('得') {
-                if last.len() >= 2 {
-                    last.truncate(last.len() - 1);
-                    last.push('5');
-                }
-            }
-        }
-
-        if word.chars().count() == 1
-            && matches!(word, "了" | "着" | "过")
-            && matches!(pos, "ul" | "uz" | "ug")
+        // Location and direction complements lose their lexical tone in
+        // these contexts. Keep the lexical tone for stand-alone directions.
+        let neutral_suffix = match chars.as_slice() {
+            [
+                ..,
+                '吧' | '呢' | '哈' | '啊' | '呐' | '噻' | '嘛' | '吖' | '嗨' | '哦' | '哒' | '额'
+                | '滴' | '哩' | '哟' | '喽' | '啰' | '耶' | '喔' | '诶' | '的' | '地' | '得',
+            ] => true,
+            ['了' | '着' | '过'] => matches!(pos, "ul" | "uz" | "ug"),
+            [.., _, '们' | '子'] => matches!(pos, "r" | "n") && !MUST_NOT_NEURAL.contains(word),
+            [.., _, '上' | '下' | '里'] => matches!(pos, "s" | "l" | "f"),
+            [
+                ..,
+                '上' | '下' | '进' | '出' | '回' | '过' | '起' | '开',
+                '来' | '去',
+            ] => true,
+            _ => false,
+        };
+        if neutral_suffix
+            && let Some(tone) = finals
+                .last_mut()
+                .filter(|f| f.ends_with(['1', '2', '3', '4']))
         {
-            if let Some(last) = finals.last_mut() {
-                if last.len() >= 2 {
-                    last.truncate(last.len() - 1);
-                    last.push('5');
-                }
-            }
+            tone.pop();
+            tone.push('5');
         }
 
         if let Some(index) = chars.iter().position(|&c| c == '个')
@@ -491,6 +471,26 @@ pub fn tag_segment(jieba: &Jieba, text: &str) -> Seg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neutral_tones_depend_on_grammar_and_word_boundaries() {
+        let sandhi = ToneSandhi::default();
+        for (word, pos, input, expected) in [
+            ("回来", "v", "ai2", "ai5"),
+            ("下去", "v", "v4", "v5"),
+            ("路上", "s", "ang4", "ang5"),
+            ("家里", "s", "i3", "i5"),
+            ("他们", "r", "en2", "en5"),
+            ("桌子", "n", "i3", "i5"),
+            ("原子", "n", "i3", "i3"),
+            ("上", "v", "ang4", "ang4"),
+            ("未来", "t", "ai2", "ai2"),
+        ] {
+            let tones =
+                sandhi.neural_sandhi(word, pos, vec![input.to_owned(); word.chars().count()]);
+            assert_eq!(tones.last().unwrap(), expected, "{word}");
+        }
+    }
 
     #[test]
     fn test_to_initials() {

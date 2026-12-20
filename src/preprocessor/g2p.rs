@@ -8,7 +8,10 @@ use crate::preprocessor::{
     ja::{self, Japanese},
     lang::{Lang, LangId},
     lang_segment::{LangSpan, is_han},
-    phoneme_finalize::{english::finalize_english, finalize_span_zh, phones_to_ids},
+    phone_symbol::get_phone_symbol,
+    phoneme_finalize::{
+        ChunkInput, english::finalize_english, finalize_span_zh, phones_to_ids, silence::SilenceTag,
+    },
     text_normalize::text_normalize_zh_with_jieba,
     zh::{ZhMode, ZhSentence, g2pw::G2PW},
 };
@@ -33,22 +36,25 @@ pub fn g2p_spans(
     spans: &[LangSpan],
     lang_id: LangId,
     deps: &mut G2pDeps<'_>,
-) -> Result<Vec<SpanResult>> {
+) -> Result<ChunkInput> {
     let mut results = Vec::new();
+    let mut silence_tags = Vec::new();
+    let mut offset = 0;
     let english_only = spans
         .iter()
         .all(|span| span.lang == Lang::En || !span.text.chars().any(char::is_alphanumeric));
     for (i, span) in spans.iter().enumerate() {
-        let normalized = match span.lang {
-            Lang::Zh => text_normalize_zh_with_jieba(&span.text, deps.jieba),
-            Lang::En => text_normalize_en(&span.text),
-            Lang::Ja => ja::normalize(&span.text),
+        let normalize = |text: &str| match span.lang {
+            Lang::Zh => text_normalize_zh_with_jieba(text, deps.jieba),
+            Lang::En => text_normalize_en(text),
+            Lang::Ja => ja::normalize(text),
         };
+        let (normalized, pauses) = normalize_pauses(&span.text, normalize);
         if normalized.trim().is_empty() {
             continue;
         }
 
-        match span.lang {
+        let result = match span.lang {
             Lang::Zh => {
                 let mode = if matches!(lang_id, LangId::AutoYue) {
                     ZhMode::Cantonese
@@ -64,12 +70,12 @@ pub fn g2p_spans(
                     continue;
                 }
                 let phone_ids = finalize_span_zh(zh.phones, &zh.text);
-                results.push(SpanResult {
+                SpanResult {
                     text: zh.text,
                     word2ph: zh.word2ph,
                     phone_ids,
                     lang: Lang::Zh,
-                });
+                }
             }
             Lang::En => {
                 let mut phonemes = match deps.g2p_en.g2p(&normalized) {
@@ -86,27 +92,82 @@ pub fn g2p_spans(
                 if phone_ids.is_empty() {
                     continue;
                 }
-                results.push(SpanResult {
+                SpanResult {
                     text: normalized,
                     word2ph,
                     phone_ids,
                     lang: Lang::En,
-                });
+                }
             }
             Lang::Ja => {
                 let phones = deps.japanese.phones(&normalized)?;
-                if !phones.is_empty() {
-                    results.push(SpanResult {
-                        phone_ids: phones_to_ids(&phones, &normalized),
-                        text: normalized,
-                        word2ph: Vec::new(),
-                        lang: Lang::Ja,
-                    });
+                if phones.is_empty() {
+                    continue;
+                }
+                SpanResult {
+                    phone_ids: phones_to_ids(&phones, &normalized),
+                    text: normalized,
+                    word2ph: Vec::new(),
+                    lang: Lang::Ja,
                 }
             }
+        };
+        if !pauses.is_empty() {
+            let comma = get_phone_symbol(",");
+            // English padding and mixed-language boundaries may add a
+            // leading comma phone with no corresponding text punctuation.
+            let leading_comma = result.lang == Lang::En
+                && result.phone_ids.first() == Some(&comma)
+                && !result.text.trim_start().starts_with(',');
+            let mut commas = result
+                .phone_ids
+                .iter()
+                .enumerate()
+                .skip(usize::from(leading_comma))
+                .filter_map(|(i, &id)| (id == comma).then_some(i));
+            for (skip, symbol) in pauses {
+                let i = commas.nth(skip).ok_or_else(|| {
+                    anyhow::anyhow!("Missing explicit pause in {:?}", result.text)
+                })?;
+                silence_tags.push(SilenceTag {
+                    index: offset + i + 1,
+                    symbol,
+                });
+            }
         }
+        offset += result.phone_ids.len();
+        results.push(result);
     }
-    Ok(results)
+    Ok(ChunkInput {
+        spans: results,
+        silence_tags,
+    })
+}
+
+// Count ordinary commas only after normalizing numbers and punctuation.
+// Feed the reunited text to G2P and BERT to preserve sentence context.
+fn normalize_pauses(
+    text: &str,
+    normalize: impl Fn(&str) -> String,
+) -> (String, Vec<(usize, &'static str)>) {
+    if !text.contains(['^', '￥']) {
+        return (normalize(text), Vec::new());
+    }
+    let mut out = String::new();
+    let mut pauses = Vec::new();
+    let mut start = 0;
+    for (i, marker) in text.match_indices(['^', '￥']) {
+        let part = normalize(&text[start..i]);
+        pauses.push((
+            part.matches(',').count(),
+            if marker == "^" { "SP3" } else { "SP2" },
+        ));
+        out.push_str(&part);
+        out.push(',');
+        start = i + marker.len();
+    }
+    out.push_str(&normalize(&text[start..]));
+    (out, pauses)
 }
 
 // Use the model's comma phone at Mandarin phrase boundaries. This keeps the

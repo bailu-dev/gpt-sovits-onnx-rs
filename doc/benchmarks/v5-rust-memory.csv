@@ -1,0 +1,5 @@
+device,run,load_ms,reference_ms,peak_rss_mib,end_rss_mib,end_pss_mib,end_swap_mib
+mac,1,1417.7,493.0,3146.17,,,
+mac,2,1358.6,491.8,3134.64,,,
+phone,1,4544.4,2013.5,2384.41,2301.32,2287.29,0.0
+phone,2,4432.9,1918.1,2384.27,2301.11,2287.01,0.0

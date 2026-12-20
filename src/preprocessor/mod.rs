@@ -27,12 +27,12 @@ pub use text_normalize::text_normalize;
 
 use crate::preprocessor::{
     bert::BertModel,
-    clean::{CleanedInput, normalize_input, silence_tags_for_chunk},
+    clean::normalize_input,
     en::g2p_en::G2pEn,
     g2p::{G2pDeps, g2p_spans},
     ja::Japanese,
     lang::contains_kana,
-    phoneme_finalize::{ChunkInput, ChunkOutput, needs_short_retry},
+    phoneme_finalize::{ChunkOutput, needs_short_retry},
     seg::{Pause, pre_seg_text},
     zh::g2pw::G2PW,
 };
@@ -95,7 +95,7 @@ impl TextProcessor {
         for chunk in chunks {
             debug!("Processing chunk: {}", chunk.text);
             let cleaned = normalize_input(&chunk.text)?;
-            match self.process_chunk(&cleaned, &cleaned.text, lang_id, chunk.line_lang, false) {
+            match self.process_chunk(&cleaned, lang_id, chunk.line_lang, false) {
                 Ok(Some(output)) => result.push((output, chunk.pause_after)),
                 Ok(None) => {}
                 Err(e) if chunk.line_lang == Lang::Ja || matches!(lang_id, LangId::Japanese) => {
@@ -137,7 +137,7 @@ impl TextProcessor {
         line_lang: Lang,
     ) -> Result<(String, Vec<i64>, Array2<f32>)> {
         let cleaned = normalize_input(text)?;
-        match self.process_chunk(&cleaned, &cleaned.text, lang_id, line_lang, false)? {
+        match self.process_chunk(&cleaned, lang_id, line_lang, false)? {
             Some(output) => Ok((output.norm_text, output.phone_ids, output.bert)),
             None => Err(anyhow::anyhow!(
                 "No phonemes or BERT features could be generated for the text: {}",
@@ -148,7 +148,6 @@ impl TextProcessor {
 
     fn process_chunk(
         &mut self,
-        cleaned: &CleanedInput,
         chunk: &str,
         lang_id: LangId,
         line_lang: Lang,
@@ -179,26 +178,18 @@ impl TextProcessor {
             return Ok(None);
         }
 
-        let silence_tags = silence_tags_for_chunk(&cleaned.silence_markers, &cleaned.text, chunk);
-
         let mut deps = G2pDeps {
             g2pw: &mut self.g2pw,
             g2p_en: &mut self.g2p_en,
             jieba: &self.jieba,
             japanese: &self.japanese,
         };
-        let span_results = g2p_spans(&spans, lang_id, &mut deps)?;
-        if span_results.is_empty() {
+        let input = g2p_spans(&spans, lang_id, &mut deps)?;
+        if input.spans.is_empty() {
             return Ok(None);
         }
 
-        let output = phoneme_finalize::finalize_chunk(
-            &mut self.bert,
-            ChunkInput {
-                spans: span_results,
-                silence_tags,
-            },
-        )?;
+        let output = phoneme_finalize::finalize_chunk(&mut self.bert, input)?;
 
         if needs_short_retry(output.phone_ids.len(), is_final) {
             // This retry goes straight to tokenization. Use an unambiguous
@@ -209,7 +200,7 @@ impl TextProcessor {
                 "."
             };
             let retry_chunk = format!("{prefix}{chunk}");
-            return self.process_chunk(cleaned, &retry_chunk, lang_id, line_lang, true);
+            return self.process_chunk(&retry_chunk, lang_id, line_lang, true);
         }
 
         Ok(Some(output))

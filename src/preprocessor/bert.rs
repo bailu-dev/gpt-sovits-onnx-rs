@@ -1,7 +1,7 @@
 use std::{path::Path, str::FromStr, sync::Arc, time::Instant};
 
 use anyhow::Ok;
-use log::{debug, warn};
+use log::debug;
 use ndarray::Array2;
 use ort::{inputs, value::Tensor};
 use tokenizers::Tokenizer;
@@ -39,19 +39,11 @@ impl BertModel {
         if self.model.is_some() && self.tokenizers.is_some() && lang == lang::Lang::Zh {
             let tmp = self.get_real_bert(text, word2ph)?;
             debug!("use real bert, {}", text);
-            if tmp.shape()[0] != total_phones {
-                let error_msg = format!(
-                    "BERT output length mismatch for text '{}': expected {}, got {}",
-                    text,
-                    total_phones,
-                    tmp.shape()[0]
-                );
-                warn!("{}", error_msg);
-                if cfg!(debug_assertions) {
-                    return Err(anyhow::anyhow!(error_msg));
-                }
-                return Ok(self.get_fake_bert(total_phones));
-            }
+            anyhow::ensure!(
+                tmp.nrows() == total_phones,
+                "BERT returned {} rows for {total_phones} phones",
+                tmp.nrows()
+            );
             Ok(tmp)
         } else {
             debug!("use empty bert, {}", text);
@@ -63,7 +55,14 @@ impl BertModel {
         let tokenizer = self.tokenizers.as_ref().unwrap();
         let session = self.model.as_mut().unwrap();
 
-        let encoding = tokenizer.encode(text, true).unwrap();
+        let encoding = tokenizer
+            .encode_char_offsets(text, true)
+            .map_err(|e| anyhow::anyhow!("BERT encoding failed: {e}"))?;
+        anyhow::ensure!(
+            word2ph.len() == text.chars().count(),
+            "BERT character count mismatch"
+        );
+        let token_rows = super::utils::character_tokens(&encoding, word2ph.len());
         let (input_ids, attention_mask, token_type_ids): (Vec<i64>, Vec<i64>, Vec<i64>) = (
             encoding.get_ids().iter().map(|&id| id as i64).collect(),
             encoding
@@ -89,7 +88,11 @@ impl BertModel {
 
         let bert_feature_2d: Array2<f32> = bert_feature.into_dimensionality()?;
 
-        Ok(build_phone_level_feature(bert_feature_2d, word2ph))
+        anyhow::ensure!(
+            bert_feature_2d.nrows() + 2 == encoding.len(),
+            "Unexpected BERT token count for {text:?}"
+        );
+        build_phone_level_feature(bert_feature_2d, word2ph, &token_rows)
     }
 
     fn get_fake_bert(&self, total_phones: usize) -> Array2<f32> {
@@ -99,27 +102,51 @@ impl BertModel {
 }
 
 // Expands word-level BERT features to phone-level features in one allocation.
-fn build_phone_level_feature(res: Array2<f32>, word2ph: &[i32]) -> Array2<f32> {
-    let ncols = res.ncols();
-    let n_words = res.dim().0;
-    let last_word = n_words.saturating_sub(1);
+fn build_phone_level_feature(
+    res: Array2<f32>,
+    word2ph: &[i32],
+    tokens: &[Option<usize>],
+) -> anyhow::Result<Array2<f32>> {
     let total_rows: usize = word2ph.iter().map(|&c| c.max(0) as usize).sum();
-    let mut out = Array2::<f32>::zeros((total_rows, ncols));
-    let mut row = 0usize;
-    for (i, &count_raw) in word2ph.iter().enumerate() {
-        let count = count_raw.max(0) as usize;
-        if count == 0 {
+    let mut out = Array2::<f32>::zeros((total_rows, res.ncols()));
+    let mut row = 0;
+    for (&count, &token) in word2ph.iter().zip(tokens) {
+        if count <= 0 {
             continue;
         }
-        let src_row = if i < n_words {
-            res.row(i)
-        } else {
-            res.row(last_word)
-        };
-        for r in 0..count {
-            out.row_mut(row + r).assign(&src_row);
+        // The exported graph has already removed CLS and SEP.
+        let index = token
+            .and_then(|t| t.checked_sub(1))
+            .filter(|&i| i < res.nrows())
+            .ok_or_else(|| anyhow::anyhow!("Missing BERT token at phone {row}"))?;
+        for _ in 0..count {
+            out.row_mut(row).assign(&res.row(index));
+            row += 1;
         }
-        row += count;
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preprocessor::utils::character_tokens;
+    use ndarray::array;
+
+    #[test]
+    fn phone_rows_follow_tokens_across_whitespace_and_shared_wordpieces() {
+        let tokenizer = Tokenizer::from_str(BERT_TOKENIZER).unwrap();
+        let encoding = tokenizer.encode_char_offsets("你 12 好", true).unwrap();
+        let rows = character_tokens(&encoding, 6);
+        assert_eq!(rows, [Some(1), None, Some(2), Some(2), None, Some(3)]);
+        let features = array![[1.], [2.], [3.]];
+        let expanded = build_phone_level_feature(features, &[2, 0, 1, 1, 0, 2], &rows).unwrap();
+        assert_eq!(expanded, array![[1.], [1.], [2.], [2.], [3.], [3.]]);
+    }
+
+    #[test]
+    fn missing_feature_rows_are_reported() {
+        let features = array![[1.]];
+        assert!(build_phone_level_feature(features, &[1, 1], &[Some(1), Some(2)]).is_err());
+    }
 }

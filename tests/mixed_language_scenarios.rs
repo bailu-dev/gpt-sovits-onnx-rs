@@ -1,5 +1,10 @@
 //! Run with `cargo test --test mixed_language_scenarios`. Set GSV_TEST_BUNDLE
 //! to a model directory to run the same readings with G2PW, English G2P and BERT.
+//! On Android, build with shared-ort-pool and point ORT_DYLIB_PATH at libonnxruntime.so.
+#[cfg(target_os = "android")]
+#[path = "../examples/android_ort/mod.rs"]
+mod android_ort;
+
 use gpt_sovits_onnx_rs::{
     LangId, TextProcessor, bert::BertModel, en::g2p_en::G2pEn, phoneme_finalize::phone_to_id,
     zh::g2pw::G2PW,
@@ -13,6 +18,11 @@ use std::{
 // Share the ONNX sessions so a parallel test run loads one copy of the bundle.
 static PROCESSOR: LazyLock<Mutex<TextProcessor>> = LazyLock::new(|| {
     let bundle = env::var_os("GSV_TEST_BUNDLE").map(PathBuf::from);
+    #[cfg(target_os = "android")]
+    if bundle.is_some() {
+        let library = env::var_os("ORT_DYLIB_PATH").unwrap_or_else(|| "libonnxruntime.so".into());
+        android_ort::init(std::path::Path::new(&library)).unwrap();
+    }
     let path = |name: &str| bundle.as_ref().map(|root| root.join(name));
     Mutex::new(
         TextProcessor::new(
@@ -854,5 +864,190 @@ mod mixed_boundaries {
                 "Upload two point five megabytes.",
             ],
         );
+    }
+}
+
+mod conversational_readings {
+    use super::{LangId, PROCESSOR, check, phone_to_id};
+
+    // Compare explicit phone IDs. Feeding the same spelling through the model
+    // twice would accept the same wrong polyphonic reading both times.
+    #[test]
+    fn hui_in_duration_phrases_and_kuai_in_accounting() {
+        let mut processor = PROCESSOR.lock().unwrap_or_else(|e| e.into_inner());
+        let mut expect = |input: &str, sounds: &str| {
+            let chunks = processor.get_phone_and_bert(input, LangId::Auto).unwrap();
+            let phones = sounds
+                .split_whitespace()
+                .map(|s| phone_to_id(s, input))
+                .collect::<Vec<_>>();
+            assert!(!phones.contains(&phone_to_id("UNK", "")));
+            assert!(
+                chunks
+                    .iter()
+                    .any(|c| c.1.windows(phones.len()).any(|p| p == phones)),
+                "{input}: expected {sounds}"
+            );
+        };
+        for phrase in [
+            "坐一会儿",
+            "等一会儿",
+            "休息一会儿",
+            "再睡一会儿",
+            "聊一会儿",
+            "玩一会儿",
+            "过一会儿",
+            "待一会儿",
+            "走一会儿",
+            "听一会儿",
+            "看一会儿",
+            "请稍等一会儿",
+            "一会儿见",
+            "一会儿再说",
+            "一会儿就到",
+            "一会儿就好",
+            "我们找个长椅坐一会儿吧。",
+            "坐一会儿再一起回家。",
+        ] {
+            expect(phrase, "y i2 h ui4 EE er4");
+        }
+        for phrase in ["等一小会儿。", "休息一大会儿。", "他说过会儿就来。"] {
+            expect(phrase, "h ui4 EE er4");
+        }
+        for phrase in [
+            "干一下吧。",
+            "干一件事。",
+            "先干一会儿活。",
+            "他干了一天的活。",
+        ] {
+            expect(phrase, "g an4");
+        }
+        for phrase in ["衣服干了。", "擦干脸上的汗。", "房间很干净。"] {
+            expect(phrase, "g an1");
+        }
+        expect("请找会计核对账单。", "k uai4 j i4");
+        expect("今天下午开会。", "k ai1 h ui4");
+        expect("不一会儿就好了。", "h ui4 EE er4");
+    }
+
+    #[test]
+    fn dates_followed_by_clocks_keep_day_and_hour_separate() {
+        for input in [
+            "2026-12-20 07:05",
+            "2026/12/20 07:05",
+            "２０２６／１２／２０　０７：０５",
+        ] {
+            check(
+                &format!("请在 {input} 提醒我吃早饭。"),
+                &["请在二零二六年十二月二十日七点零五分提醒我吃早饭。"],
+            );
+        }
+        check(
+            "请在2026/1/2 08:30开会。",
+            &["请在二零二六年一月二日八点半开会。"],
+        );
+    }
+
+    #[test]
+    fn qualified_ranges_preserve_units_signs_and_arithmetic() {
+        for (input, spoken) in [
+            ("湿度 60%-80%。", "湿度百分之六十到百分之八十。"),
+            ("温度 20-25°C。", "温度二十到二十五摄氏度。"),
+            ("明天-10°C~-3°C。", "明天零下十到零下三摄氏度。"),
+            (
+                "今明两天 15～23°C，湿度 60%-80%。",
+                "今明两天十五到二十三摄氏度，湿度百分之六十到百分之八十。",
+            ),
+            (
+                "请计算 60% - 20% = 40%。",
+                "请计算百分之六十减百分之二十等于百分之四十。",
+            ),
+            ("请计算20-5=15。", "请计算二十减五等于十五。"),
+            (
+                "The temperature is 20-25°C.",
+                "The temperature is twenty to twenty-five degrees Celsius.",
+            ),
+            (
+                "Set humidity to 60%-80%.",
+                "Set humidity to sixty percent to eighty percent.",
+            ),
+        ] {
+            check(input, &[spoken]);
+        }
+    }
+
+    #[test]
+    fn meeting_ids_and_endpoints_preserve_digit_groups() {
+        check("会议号 012-003。", &["会议号零一二，零零三。"]);
+        check(
+            "早上9:05到10:30开会，会议号是 012-003。",
+            &["。早上九点零五分到十点半开会，会议号是零一二，零零三。"],
+        );
+        check(
+            "访问 192.168.1.1:8080。",
+            &["访问一九二点一六八点一点一，端口八零八零。"],
+        );
+        check(
+            "Connect to 192.168.1.1:8080.",
+            &[
+                "Connect to one nine two dot one six eight dot one dot one, port eight zero eight zero.",
+            ],
+        );
+    }
+
+    #[test]
+    fn compact_units_follow_local_language() {
+        check("预计还能用 1h 20min。", &["预计还能用一小时二十分钟。"]);
+        check(
+            "电压为3.3V，电流500mA。",
+            &["电压为三点三伏特，电流五百毫安。"],
+        );
+        check("电压 5V，电流 2A。", &["电压五伏特，电流两安培。"]);
+        check("车速是 80km/h。", &["车速是每小时八十千米。"]);
+        check("风速为 3m/s。", &["风速为每秒三米。"]);
+        check("预计需要 20-30 分钟。", &["预计需要二十到三十分钟。"]);
+        check("Meet in 1h 20min.", &["Meet in one hour twenty minutes."]);
+    }
+
+    #[test]
+    fn marked_pauses_keep_the_surrounding_phone_features() {
+        let mut processor = PROCESSOR.lock().unwrap_or_else(|e| e.into_inner());
+        let comma = phone_to_id(",", "");
+        for (input, expected) in [
+            ("你好，今天^再见。", &[(2, "SP3")][..]),
+            ("你好^今天，再见。", &[(1, "SP3")]),
+            ("你好，今天￥再见。", &[(2, "SP2")]),
+            ("你好，今天^辛苦了，明天￥再见。", &[(2, "SP3"), (4, "SP2")]),
+            ("早上好^请喝茶。", &[(1, "SP3")]),
+            ("请休息￥再出发。", &[(1, "SP2")]),
+            ("请确认1,234元^再付款。", &[(1, "SP3")]),
+            ("请打开 Save Changes^然后确认。", &[(2, "SP3")]),
+        ] {
+            let (_, base, features) = processor
+                .get_phone_and_bert_whole(&input.replace(['^', '￥'], ","), LangId::Auto)
+                .unwrap();
+            let (_, phones, bert) = processor
+                .get_phone_and_bert_whole(input, LangId::Auto)
+                .unwrap();
+            assert_eq!(phones.len(), base.len() + expected.len(), "{input}");
+            assert_eq!(bert.nrows(), phones.len());
+            let mut added = 0;
+            let mut commas = 0;
+            for (i, &phone) in base.iter().enumerate() {
+                assert_eq!(phones[i + added], phone, "{input} phone {i}");
+                assert_eq!(bert.row(i + added), features.row(i), "{input} row {i}");
+                if phone == comma {
+                    commas += 1;
+                    if let Some(&(ordinal, symbol)) = expected.get(added)
+                        && commas == ordinal
+                    {
+                        added += 1;
+                        assert_eq!(phones[i + added], phone_to_id(symbol, ""), "{input}");
+                        assert!(bert.row(i + added).iter().all(|&x| x == 0.), "{input}");
+                    }
+                }
+            }
+            assert_eq!(added, expected.len(), "{input}");
+        }
     }
 }

@@ -2,13 +2,13 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-const T2S_DECODER_EOS: i64 = 1024;
-
 /// Finds the token with the highest logit value (argmax).
 pub fn argmax(logits: &[f32]) -> i64 {
     logits
         .iter()
         .enumerate()
+        // Iterator::max_by returns the last tie. Torch selects the first.
+        .rev()
         .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(idx, _)| idx as i64)
         .unwrap_or(0)
@@ -279,45 +279,27 @@ impl Sampler {
     }
 }
 
-/// Extract semantic tokens for VITS from the full T2S token sequence.
-/// Mirrors Python `pred_semantic[-idx:]` after EOS is removed from `y`.
-pub fn extract_semantic_tokens(y_vec: &[i64], prefix_len: usize, stop_idx: usize) -> Vec<i64> {
-    let mut y = y_vec.to_vec();
-    if y.last().copied() == Some(T2S_DECODER_EOS) {
-        y.pop();
-    }
-    if stop_idx == 0 || y.len() <= prefix_len {
-        return Vec::new();
-    }
-    let start = y.len().saturating_sub(stop_idx);
-    y[start..]
-        .iter()
-        .map(|&token| if token == T2S_DECODER_EOS { 0 } else { token })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn extract_semantic_tokens_matches_python_negative_idx_slice() {
-        let prefix_len = 5;
-        let mut y = vec![1, 2, 3, 4, 5];
-        y.extend((10..10 + 53).map(|v| v as i64));
-        y.push(1024);
-        let out = extract_semantic_tokens(&y, prefix_len, 52);
-        assert_eq!(out.len(), 52);
-        assert_eq!(out[0], 11);
-        assert_eq!(out[51], 62);
+    fn tied_eos_does_not_stop_a_greedy_decode() {
+        assert_eq!(argmax(&[0.0, 2.0, 2.0]), 1);
     }
 
     #[test]
-    fn extract_semantic_tokens_after_eos_pop() {
-        let prefix_len = 5;
-        let y = vec![1, 2, 3, 4, 5, 10, 11, 12, 1024];
-        let out = extract_semantic_tokens(&y, prefix_len, 3);
-        assert_eq!(out, vec![10, 11, 12]);
+    fn filters_match_upstream_order_and_keep_the_highest_logit() {
+        let mut logits = [4.0, 3.0, 1.0, -2.0];
+        let p = logits_to_probs(&mut logits, &[0, 0], 0.5, Some(2), Some(0.95), 2.0);
+        // After the repetition penalty the leading scores are 3 and 2.
+        assert!((p[1] - 0.880797).abs() < 1e-6);
+        assert_eq!(&p[2..], &[0.0, 0.0]);
+        let mut logits = [1.0, 2.0, 3.0];
+        assert_eq!(
+            logits_to_probs(&mut logits, &[], 1.0, None, Some(0.1), 1.0),
+            [0.0, 0.0, 1.0]
+        );
     }
 
     #[test]

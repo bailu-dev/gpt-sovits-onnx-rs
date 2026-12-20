@@ -24,14 +24,16 @@ mod infer_params;
 mod logits_sampler;
 mod onnx_builder;
 pub use onnx_builder::{OnnxSessionOptions, configure_onnx_sessions};
-#[cfg(target_os = "android")]
-mod qnn_pipeline;
 mod postprocess;
 mod preprocessor;
+#[cfg(target_os = "android")]
+mod qnn_pipeline;
 mod sv;
 mod t2s_cache;
 mod token_stream;
 pub use token_stream::TokenStreamOptions;
+mod v5;
+pub use v5::V5StreamOptions;
 mod vocoder;
 
 use onnx_builder::create_onnx_cpu_session;
@@ -54,7 +56,9 @@ use crate::{onnx_builder::BIG_CORES, sv::SvModel};
 const T2S_DECODER_EOS: i64 = 1024;
 const VOCAB_SIZE: usize = 1025;
 const DEFAULT_NUM_LAYERS: usize = 24;
-const MAX_DECODER_STEPS: usize = 1501;
+// The prefill prediction is step zero in GPT-SoVITS infer_panel_batch_infer.
+const MIN_SEMANTIC_TOKENS: usize = 11;
+const MAX_DECODER_STEPS: usize = 1500;
 /// Product of VITS `upsample_rates` for v2 / v2Pro / v2ProPlus (`[10, 8, 2, 2, 2]`).
 const VITS_UPSAMPLE_RATE: usize = 640;
 const VITS_FRAMES_PER_TOKEN: usize = 2;
@@ -65,11 +69,22 @@ fn vits_output_samples(semantic_token_count: usize) -> usize {
     semantic_token_count * VITS_FRAMES_PER_TOKEN * VITS_UPSAMPLE_RATE
 }
 
-fn semantic_at_stop(sequence: &[i64], prefix_len: usize, step: usize) -> (&[i64], Vec<i64>) {
-    let legacy = logits_sampler::extract_semantic_tokens(sequence, prefix_len, step);
-    // Keep the legacy output length and preserve tokens already sent to VITS.
-    let start = prefix_len + 1;
-    (&sequence[start..start + legacy.len()], legacy)
+/// The stopping prediction is discarded even if only the mode selected EOS.
+/// Keep the prefix and all accepted predictions in one sequence for sampling.
+fn accept_semantic_token(
+    sequence: &mut Vec<i64>,
+    prefix_len: usize,
+    sampled: i64,
+    mode: i64,
+) -> bool {
+    if sampled == T2S_DECODER_EOS
+        || mode == T2S_DECODER_EOS
+        || sequence.len() - prefix_len + 1 >= MAX_DECODER_STEPS
+    {
+        return false;
+    }
+    sequence.push(sampled);
+    true
 }
 
 static STANDALONE_TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -119,6 +134,7 @@ pub struct ReferenceData {
 enum VitsReference {
     Audio(Array2<f32>),
     Features(ArrayD<f32>),
+    V5(v5::Prompt),
 }
 
 struct ReferencePaths {
@@ -158,6 +174,7 @@ impl ReferencePaths {
 pub struct TTSModel {
     text_processor: TextProcessor,
     sovits: Option<Vocoder>,
+    v5: Option<Box<v5::Fast>>,
     reference_paths: ReferencePaths,
     reference_sessions: Option<ReferenceSessions>,
     t2s_fs_decoder: Session,
@@ -186,7 +203,9 @@ impl TTSModel {
             .ok_or_else(|| GSVError::from("Reference data not initialized"))?
             .clone();
         let VitsReference::Features(ge) = &reference.vits else {
-            return Err(GSVError::from("QNN calibration requires a split VITS reference graph"));
+            return Err(GSVError::from(
+                "QNN calibration requires a split VITS reference graph",
+            ));
         };
         let mut inputs = Vec::new();
         for (_, phones, bert) in self.text_processor.get_phone_and_bert(text, lang)? {
@@ -234,6 +253,7 @@ impl TTSModel {
             sv_path,
             false,
             None,
+            None,
         )
     }
 
@@ -249,6 +269,7 @@ impl TTSModel {
         sv_path: Option<P>,
         lazy_reference: bool,
         decoder_threads: Option<NonZeroUsize>,
+        fast_root: Option<&Path>,
     ) -> Result<Self, GSVError> {
         info!("Initializing TTSModel with ONNX sessions");
         info!("use cpu cores: {:?}", BIG_CORES.as_slice());
@@ -271,14 +292,14 @@ impl TTSModel {
 
         let output_spec = WavSpec {
             channels: 1,
-            sample_rate: 32000,
+            sample_rate: if fast_root.is_some() { v5::RATE } else { 32000 },
             bits_per_sample: 32,
             sample_format: hound::SampleFormat::Float,
         };
 
         let t2s_s_decoder = onnx_builder::create_onnx_cpu_session_with_threads(
             t2s_s_decoder_path,
-            decoder_threads,
+            Self::decoder_threads(decoder_threads),
         )?;
         let t2s_shared_layout = CacheLayout::from_decoder(&t2s_s_decoder)?;
         let num_layers = t2s_num_layers_from_session(&t2s_s_decoder);
@@ -288,8 +309,14 @@ impl TTSModel {
             t2s_kv_io_names(num_layers);
 
         let sovits_path = sovits_path.as_ref();
-        let sovits = Vocoder::load(sovits_path)?;
-        let vits_reference = if sovits.uses_reference_features() {
+        let (sovits, v5) = match fast_root {
+            Some(root) => (None, Some(Box::new(v5::Fast::load(root)?))),
+            None => (Some(Vocoder::load(sovits_path)?), None),
+        };
+        let vits_reference = if sovits
+            .as_ref()
+            .is_some_and(Vocoder::uses_reference_features)
+        {
             if sv_path.is_none() {
                 return Err(GSVError::from("Split SoVITS requires an SV model"));
             }
@@ -316,7 +343,8 @@ impl TTSModel {
                 BertModel::new(bert_path)?,
             )?
             .with_japanese_dictionary(sovits_path.with_file_name("g2p_ja")),
-            sovits: Some(sovits),
+            sovits,
+            v5,
             reference_paths,
             reference_sessions,
             t2s_fs_decoder: create_onnx_cpu_session(t2s_fs_decoder_path)?,
@@ -334,12 +362,32 @@ impl TTSModel {
 
     /// Load the standard ONNX files from the supplied model directory.
     pub fn from_bundle(root: &Path) -> Result<Self, GSVError> {
-        Self::load_bundle(root, false, None)
+        Self::load_bundle(root, false, None, None)
     }
 
-    /// Open synthesis sessions. Reference sessions are scoped to preprocessing a cache miss.
+    /// Open synthesis sessions with two decoder threads, or the host's shared pool.
+    /// Reference sessions are released after preparing the active voice in memory.
     pub fn from_bundle_lazy_reference(root: &Path) -> Result<Self, GSVError> {
-        Self::load_bundle(root, true, None)
+        Self::load_bundle(root, true, None, None)
+    }
+
+    // All constructors share the per-token decoder policy. Other sessions
+    // retain their own defaults, and shared pools are sized by the host.
+    fn decoder_threads(requested: Option<NonZeroUsize>) -> Option<NonZeroUsize> {
+        if cfg!(feature = "shared-ort-pool") {
+            None
+        } else {
+            requested.or(NonZeroUsize::new(2))
+        }
+    }
+
+    /// Override the decoder pool size while loading reference sessions on demand.
+    #[cfg(not(feature = "shared-ort-pool"))]
+    pub fn from_bundle_lazy_reference_with_decoder_threads(
+        root: &Path,
+        threads: NonZeroUsize,
+    ) -> Result<Self, GSVError> {
+        Self::load_bundle(root, true, Some(threads), None)
     }
 
     /// Load a bundle with an independent thread count for the per-token T2S
@@ -349,13 +397,21 @@ impl TTSModel {
         root: &Path,
         threads: NonZeroUsize,
     ) -> Result<Self, GSVError> {
-        Self::load_bundle(root, false, Some(threads))
+        Self::load_bundle(root, false, Some(threads), None)
+    }
+
+    /// Share the frontend and GPT files of a V2Pro bundle with V5 Turbo Fast.
+    /// The two directories can also point at the same merged bundle. Reference
+    /// preprocessing sessions are released once the 48 kHz voice is prepared.
+    pub fn from_v5_fast(frontend: &Path, acoustic: &Path) -> Result<Self, GSVError> {
+        Self::load_bundle(frontend, true, None, Some(acoustic))
     }
 
     fn load_bundle(
         root: &Path,
         lazy_reference: bool,
         decoder_threads: Option<NonZeroUsize>,
+        fast_root: Option<&Path>,
     ) -> Result<Self, GSVError> {
         let sv = root.join("sv.onnx");
         Self::with_reference_loading(
@@ -367,9 +423,10 @@ impl TTSModel {
             Some(root.join("bert.onnx")),
             Some(root.join("g2pW.onnx")),
             Some(root.join("g2p_en")),
-            sv.is_file().then_some(sv),
+            (fast_root.is_none() && sv.is_file()).then_some(sv),
             lazy_reference,
             decoder_threads,
+            fast_root,
         )
     }
 
@@ -444,7 +501,9 @@ impl TTSModel {
             }
         };
 
-        let vits = if let Some(reference) = &mut sessions.vits {
+        let vits = if let Some(fast) = &mut self.v5 {
+            VitsReference::V5(fast.prepare(&ref_audio_32k, &prompts, &ref_seq)?)
+        } else if let Some(reference) = &mut sessions.vits {
             let sv_emb = sv_emb
                 .as_ref()
                 .ok_or_else(|| GSVError::from("Missing SV embedding for SoVITS reference"))?;
@@ -531,11 +590,13 @@ impl TTSModel {
             serde_json::from_slice(bytes).map_err(anyhow::Error::from)?;
         let split = self.reference_paths.vits.is_some();
         let valid = match &reference.vits {
+            VitsReference::V5(prompt) => self.v5.is_some() && prompt.valid(),
             VitsReference::Features(ge) => {
                 split && !ge.is_empty() && ge.iter().all(|v| v.is_finite())
             }
             VitsReference::Audio(audio) => {
                 !split
+                    && self.v5.is_none()
                     && audio.nrows() == 1
                     && !audio.is_empty()
                     && audio.iter().all(|v| v.is_finite())
@@ -632,8 +693,7 @@ impl TTSModel {
         enter_compute: impl Fn() -> Option<G>,
         mut progress: impl FnMut(&[i64], bool) -> bool,
     ) -> Result<Option<ArrayBase<OwnedRepr<i64>, IxDyn>>, GSVError> {
-        let mut idx = 0;
-        y_vec.reserve(2048);
+        y_vec.reserve(MAX_DECODER_STEPS);
 
         let y_len_arr = Array1::from_elem(1, prefix_len as i64);
         let mut idx_arr = Array1::from_elem(1, 0i64);
@@ -663,6 +723,10 @@ impl TTSModel {
             let Some(compute) = enter_compute() else {
                 return Ok(None);
             };
+            // The cache position refers to the input token. EOS masking and
+            // the step limit refer to the prediction produced from that token.
+            let generated = y_vec.len() - prefix_len;
+            let idx = generated - 1;
             let old_capacity = shared.as_ref().map(|cache| cache.capacity);
             let filled = prefill_length + idx + 1;
             let mut output = if let Some(cache) = &mut shared {
@@ -700,7 +764,7 @@ impl TTSModel {
                 let logits = output["logits"].try_extract_array::<f32>()?;
                 let src = logits.as_slice().unwrap();
                 logits_scratch.clear();
-                if idx < 11 {
+                if generated < MIN_SEMANTIC_TOKENS {
                     let keep = src.len().saturating_sub(1);
                     logits_scratch.extend_from_slice(&src[..keep]);
                 } else {
@@ -709,31 +773,22 @@ impl TTSModel {
             }
 
             let sampled = sampler.sample(&mut logits_scratch, &y_vec, &sampling_param);
-            y_vec.push(sampled);
-
-            let argmax = logits_sampler::argmax(&logits_scratch);
+            let mode = logits_sampler::argmax(&logits_scratch);
             drop(compute);
 
-            if idx + 1 >= MAX_DECODER_STEPS
-                || sampled == T2S_DECODER_EOS
-                || argmax == T2S_DECODER_EOS
-            {
-                let (stable, sliced) = semantic_at_stop(&y_vec, prefix_len, idx);
-                debug!(
-                    "t2s final len: {}, prefix_len: {}, stop_idx: {}",
-                    sliced.len(),
-                    prefix_len,
-                    idx
-                );
-                if !progress(stable, true) {
-                    return Ok(None);
-                }
-                let y = ArrayD::from_shape_vec(IxDyn(&[1, 1, sliced.len()]), sliced)?;
-                return Ok(Some(y));
-            }
-
-            if !progress(&y_vec[prefix_len + 1..], false) {
+            let finished = !accept_semantic_token(&mut y_vec, prefix_len, sampled, mode);
+            let tokens = &y_vec[prefix_len..];
+            if !progress(tokens, finished) {
                 return Ok(None);
+            }
+            if finished {
+                debug!(
+                    "t2s final len: {}, prefix_len: {}",
+                    tokens.len(),
+                    prefix_len
+                );
+                let y = ArrayD::from_shape_vec(IxDyn(&[1, 1, tokens.len()]), tokens.to_vec())?;
+                return Ok(Some(y));
             }
             if old_capacity.is_none() {
                 for (i, cache) in caches.iter_mut().enumerate() {
@@ -765,7 +820,6 @@ impl TTSModel {
                     VOCAB_SIZE,
                 )?);
             }
-            idx += 1;
         }
     }
 
@@ -873,6 +927,21 @@ impl TTSModel {
         lang_id: LangId,
         postprocess_params: PostprocessParams,
     ) -> Result<(WavSpec, Vec<f32>), GSVError> {
+        if self.v5.is_some() {
+            let mut audio = Vec::new();
+            self.synthesize_v5_chunks_sync(
+                text,
+                sampling_param,
+                lang_id,
+                postprocess_params,
+                || false,
+                |_, pcm| {
+                    audio.extend(pcm);
+                    true
+                },
+            )?;
+            return Ok((self.output_spec, audio));
+        }
         if self.has_streaming_vits() {
             return Err(GSVError::from(
                 "Non-streaming synthesis requires an ordinary VITS graph",
@@ -911,6 +980,19 @@ impl TTSModel {
 #[cfg(test)]
 mod reference_tests {
     use super::*;
+
+    #[test]
+    fn decoder_uses_host_pool_or_two_threads_by_default() {
+        let threads = TTSModel::decoder_threads(None);
+        #[cfg(feature = "shared-ort-pool")]
+        assert_eq!(threads, None);
+        #[cfg(not(feature = "shared-ort-pool"))]
+        {
+            assert_eq!(threads, NonZeroUsize::new(2));
+            let custom = NonZeroUsize::new(3);
+            assert_eq!(TTSModel::decoder_threads(custom), custom);
+        }
+    }
 
     #[test]
     fn serialized_reference_preserves_float_bits() {
@@ -997,7 +1079,11 @@ mod reference_tests {
         assert!(first.sv_emb == restored.sv_emb);
         assert!(ge(&first) == ge(&restored));
 
-        assert!(model.process_reference_sync(Path::new(&bundle), &text, LangId::Auto).is_err());
+        assert!(
+            model
+                .process_reference_sync(Path::new(&bundle), &text, LangId::Auto)
+                .is_err()
+        );
         assert!(Arc::ptr_eq(&restored, &model.reference_data().unwrap()));
     }
 }
@@ -1007,20 +1093,80 @@ mod semantic_tests {
     use super::*;
 
     #[test]
-    fn semantic_stop_preserves_stream_prefix_and_legacy_length() {
-        let (stable, legacy) = semantic_at_stop(&[900, 11, 12, 13, T2S_DECODER_EOS], 1, 2);
-        assert_eq!(stable, [12, 13]);
-        assert_eq!(stable, legacy);
+    #[ignore = "requires GSV_TEST_BUNDLE with V2Pro Mobile"]
+    fn stream_and_full_decode_start_with_the_prefill_prediction() -> Result<(), GSVError> {
+        let bundle = std::env::var_os("GSV_TEST_BUNDLE").unwrap();
+        let mut model = TTSModel::from_bundle_lazy_reference(Path::new(&bundle))?;
+        model.process_reference_sync(
+            Path::new("doc/audio/bailu-09.wav"),
+            include_str!("../doc/audio/bailu-09.txt").trim(),
+            LangId::Auto,
+        )?;
+        let reference = model.reference_data().unwrap();
+        let greedy = SamplingParamsBuilder::new().temperature(0.0).build();
+        for text in ["等一下。", "明天早上还有一场比赛。"] {
+            let snapshot = model.debug_t2s_snapshot(text, LangId::Auto)?;
+            let first = snapshot["fs_argmax_masked"].as_i64().unwrap();
+            let inputs = model.phones_and_bert_for_text(text, LangId::Auto)?;
+            assert_eq!(inputs.len(), 1);
+            let (_, phones, bert) = &inputs[0];
+            let full = model.synthesize_semantic(bert, phones, &reference, greedy)?;
+            let expected = full.as_slice().unwrap();
+            assert_eq!(expected[0], first);
+            assert!(expected.len() >= MIN_SEMANTIC_TOKENS);
+            assert!(!expected.contains(&T2S_DECODER_EOS));
+            let mut finished = false;
+            let streamed = model.synthesize_semantic_with_progress(
+                bert,
+                phones,
+                &reference,
+                greedy,
+                || Some(()),
+                |prefix, done| {
+                    assert!(!finished);
+                    assert!(expected.starts_with(prefix));
+                    if done {
+                        assert_eq!(prefix, expected);
+                        finished = true;
+                    }
+                    true
+                },
+            )?;
+            assert!(finished);
+            assert_eq!(streamed.unwrap(), full);
+        }
+        Ok(())
+    }
 
-        let (stable, legacy) = semantic_at_stop(&[900, 11, 12, 13, 14], 1, 2);
-        assert_eq!(stable, [12, 13]); // EOS selected by argmax, sampled token differs.
-        assert_eq!(legacy, [13, 14]);
+    #[test]
+    fn sampled_and_argmax_eos_preserve_the_same_complete_prefix() {
+        for (sample, mode) in [
+            (T2S_DECODER_EOS, 8),
+            (7, T2S_DECODER_EOS),
+            (T2S_DECODER_EOS, T2S_DECODER_EOS),
+        ] {
+            let mut sequence = vec![900, 901, 11]; // reference plus prefill
+            let prefix = 2;
+            for id in 12..22 {
+                assert!(accept_semantic_token(&mut sequence, prefix, id, id));
+            }
+            assert_eq!(sequence.len() - prefix, MIN_SEMANTIC_TOKENS);
+            assert!(!accept_semantic_token(&mut sequence, prefix, sample, mode));
+            assert_eq!(&sequence[prefix..], &(11..22).collect::<Vec<_>>());
+        }
+    }
 
-        let mut full = vec![900, 11];
-        full.extend((0..MAX_DECODER_STEPS as i64).map(|step| step % 1000));
-        let (stable, legacy) = semantic_at_stop(&full, 1, MAX_DECODER_STEPS - 1);
-        assert_eq!(stable, &full[2..full.len() - 1]);
-        assert_eq!(stable.len(), legacy.len());
+    #[test]
+    fn step_limit_counts_prefill_and_discards_the_stopping_prediction() {
+        let mut sequence = vec![900, 11];
+        let prefix = 1;
+        for _ in 1..MAX_DECODER_STEPS - 1 {
+            assert!(accept_semantic_token(&mut sequence, prefix, 12, 12));
+        }
+        assert!(!accept_semantic_token(&mut sequence, prefix, 13, 13));
+        assert_eq!(sequence.len() - prefix, 1499);
+        assert_eq!(sequence[prefix], 11);
+        assert_eq!(sequence.last(), Some(&12));
     }
 }
 

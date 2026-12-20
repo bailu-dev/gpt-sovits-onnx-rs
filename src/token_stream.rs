@@ -21,6 +21,7 @@ enum RenderJob {
 }
 
 struct Render {
+    opening_ready: Option<std::sync::mpsc::SyncSender<()>>,
     phones: Arc<[i64]>,
     tokens: Vec<i64>,
     start_token: usize,
@@ -236,6 +237,7 @@ impl TTSModel {
                         break;
                     };
                     let Render {
+                        opening_ready,
                         phones,
                         tokens,
                         start_token,
@@ -317,6 +319,9 @@ impl TTSModel {
                     if cancelled() || (samples != 0 && !emit(spec, chunk)) {
                         break;
                     }
+                    if let Some(ready) = opening_ready {
+                        let _ = ready.send(());
+                    }
                     playback.lock().unwrap().observe(
                         render_started,
                         Instant::now(),
@@ -331,7 +336,8 @@ impl TTSModel {
             let produce = || -> Result<(), GSVError> {
                 let mut prepared = false;
                 let mut submitted_tokens = 0;
-                for sentence in sentences {
+                let mut sentences = sentences.into_iter();
+                while let Some(sentence) = sentences.next() {
                     if cancelled() {
                         return Ok(());
                     }
@@ -359,7 +365,8 @@ impl TTSModel {
                     let pause_samples = sentence
                         .pause_after
                         .samples(spec.sample_rate, postprocess.fragment_interval);
-                    let stream_sentence = options.stream_sentence(phones.len(), !prepared);
+                    let opening = !prepared;
+                    let stream_sentence = options.stream_sentence(phones.len(), opening);
                     prepared = true;
                     let mut block_tokens = options.block_tokens;
                     let mut next_preview = block_tokens + LOOKAHEAD_TOKENS;
@@ -418,6 +425,7 @@ impl TTSModel {
                             submitted_tokens += new_tokens;
                             sender
                                 .send(RenderJob::Audio(Render {
+                                    opening_ready: None,
                                     phones: phones.clone(),
                                     tokens: tokens[start_token..token_end].to_vec(),
                                     start_token,
@@ -432,10 +440,20 @@ impl TTSModel {
                         return Ok(());
                     };
                     if !sent_preview {
+                        // Give a whole opening sentence the CPU before the next
+                        // sentence starts BERT and prefill. Streamed openings keep
+                        // decoding in parallel to fill the playback buffer.
+                        let (opening_ready, wait) = if opening && !sentences.as_slice().is_empty() {
+                            let (tx, rx) = sync_channel(1);
+                            (Some(tx), Some(rx))
+                        } else {
+                            (None, None)
+                        };
                         let new_tokens = semantic.len();
                         submitted_tokens += new_tokens;
                         if sender
                             .send(RenderJob::Audio(Render {
+                                opening_ready,
                                 phones,
                                 tokens: semantic.into_raw_vec_and_offset().0,
                                 start_token: 0,
@@ -445,6 +463,10 @@ impl TTSModel {
                             }))
                             .is_err()
                         {
+                            return Ok(());
+                        }
+                        // Cancellation and renderer errors drop the sender.
+                        if wait.is_some_and(|ready| ready.recv().is_err()) {
                             return Ok(());
                         }
                     }
@@ -522,6 +544,13 @@ mod tests {
             )? > 2
         );
         assert_eq!(model.sovits.as_ref().unwrap().condition_runs, 3);
+        // A whole short opening waits for the renderer before sentence two.
+        // Cancelling in its callback must release that wait and the next request.
+        let short_opening = "嗯。等雨停下来以后，我们沿着河边走到灯塔。";
+        assert_eq!(run(&mut model, short_opening, true)?, 1);
+        assert_eq!(model.sovits.as_ref().unwrap().condition_runs, 4);
+        assert!(run(&mut model, short_opening, false)? >= 2);
+        assert_eq!(model.sovits.as_ref().unwrap().condition_runs, 6);
         Ok(())
     }
 
